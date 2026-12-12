@@ -1,0 +1,251 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# rpcd ubus backend for luci-app-nexora
+
+CTL="/usr/sbin/nexoractl"
+
+. /usr/share/libubox/jshn.sh
+
+emit_json_error() {
+	json_init
+	json_add_string "error" "${1:-daemon unreachable}"
+	json_dump
+}
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_hex() {
+	case "$1" in
+		''|*[!0-9a-fA-F]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+get_api() {
+	local addr
+	addr="$(uci -q get nexora.main.listen_addr || echo '127.0.0.1:9480')"
+	case "$addr" in
+		:*)
+			printf 'http://127.0.0.1%s' "$addr"
+			;;
+		0.0.0.0:*)
+			printf 'http://127.0.0.1:%s' "${addr#0.0.0.0:}"
+			;;
+		\[::\]:*)
+			printf 'http://[::1]:%s' "${addr#\[::\]:}"
+			;;
+		'')
+			printf 'http://127.0.0.1:9480'
+			;;
+		*)
+			printf 'http://%s' "$addr"
+			;;
+	esac
+}
+
+get_token() {
+	uci -q get nexora.main.api_token || true
+}
+
+run_ctl() {
+	local api token out err_file err_msg
+	api="$(get_api)"
+	token="$(get_token)"
+	err_file="$(mktemp /tmp/nexora-rpcd.XXXXXX 2>/dev/null || echo '')"
+	# Pass API token via environment variable rather than CLI argv so it is not exposed in /proc/<pid>/cmdline.
+	if [ -n "$err_file" ]; then
+		if out="$(NEXORA_API_TOKEN="$token" "$CTL" -api "$api" -json "$@" 2>"$err_file")"; then
+			rm -f "$err_file"
+			printf '%s\n' "$out"
+			return 0
+		fi
+		err_msg="$(tr '\n' ' ' < "$err_file" 2>/dev/null | sed 's/[[:space:]]*$//')"
+		rm -f "$err_file"
+		emit_json_error "${err_msg:-daemon unreachable}"
+		return 0
+	fi
+	NEXORA_API_TOKEN="$token" "$CTL" -api "$api" -json "$@" 2>/dev/null || emit_json_error "daemon unreachable"
+}
+
+run_gw_rpc() {
+	local op="$1" api token out err_file err_msg
+	api="$(get_api)"
+	token="$(get_token)"
+	err_file="$(mktemp /tmp/nexora-rpcd.XXXXXX 2>/dev/null || echo '')"
+	if [ -n "$err_file" ]; then
+		if out="$(NEXORA_API_TOKEN="$token" "$CTL" -api "$api" -json gw-rpc "$op" 2>"$err_file")"; then
+			rm -f "$err_file"
+			printf '%s\n' "$out"
+			return 0
+		fi
+		err_msg="$(tr '\n' ' ' < "$err_file" 2>/dev/null | sed 's/[[:space:]]*$//')"
+		rm -f "$err_file"
+		emit_json_error "${err_msg:-daemon unreachable}"
+		return 0
+	fi
+	NEXORA_API_TOKEN="$token" "$CTL" -api "$api" -json gw-rpc "$op" 2>/dev/null || emit_json_error "daemon unreachable"
+}
+
+case "$1" in
+	list)
+		cat <<'EOF'
+{
+  "status": {},
+  "history": {},
+  "flows": { "limit": 128 },
+  "rules": {},
+  "devices": {},
+  "relays": {},
+  "events": {},
+  "netplan": {},
+  "diagnostics": {},
+  "drain": { "path_id": 1, "session_tag": "" },
+  "flow_close": { "flow_id": 0, "origin_edge_id": "", "device_id": "" },
+  "rekey": {},
+  "keygen": { "ref": "edge-openwrt" },
+  "gateways": {},
+  "gw_status": { "gateway": "", "relay": "" },
+  "gw_config": { "gateway": "", "relay": "" },
+  "gw_rules": { "gateway": "", "relay": "" },
+  "gw_flows": { "gateway": "", "relay": "", "limit": 128 },
+  "gw_devices": { "gateway": "", "relay": "" },
+  "gw_relays": { "gateway": "", "relay": "" },
+  "gw_events": { "gateway": "", "relay": "" },
+  "gw_validate": { "gateway": "", "relay": "", "config": {}, "patch": {} },
+  "gw_apply": { "gateway": "", "relay": "", "config": {}, "patch": {}, "persist": true, "confirm_self_lockout": false },
+  "gw_flow_close": { "gateway": "", "relay": "", "flow_id": 0, "origin_edge_id": "", "device_id": "" },
+  "gw_rekey": { "gateway": "", "relay": "" }
+}
+EOF
+		;;
+	call)
+		case "$2" in
+			gateways)
+				run_gw_rpc gateways
+				;;
+			gw_status)
+				run_gw_rpc status
+				;;
+			gw_config)
+				run_gw_rpc config
+				;;
+			gw_rules)
+				run_gw_rpc rules
+				;;
+			gw_flows)
+				run_gw_rpc flows
+				;;
+			gw_devices)
+				run_gw_rpc devices
+				;;
+			gw_relays)
+				run_gw_rpc relays
+				;;
+			gw_events)
+				run_gw_rpc events
+				;;
+			gw_validate)
+				run_gw_rpc validate
+				;;
+			gw_apply)
+				run_gw_rpc apply
+				;;
+			gw_flow_close)
+				run_gw_rpc flow_close
+				;;
+			gw_rekey)
+				run_gw_rpc rekey
+				;;
+			status)
+				run_ctl status
+				;;
+			history)
+				run_ctl history
+				;;
+			flows)
+				input="$(cat)"
+				limit="$(printf '%s' "$input" | jsonfilter -e '@.limit' 2>/dev/null || echo 128)"
+				if ! is_uint "$limit" || [ "$limit" -lt 1 ] || [ "$limit" -gt 2048 ]; then
+					limit=128
+				fi
+				run_ctl flows "$limit"
+				;;
+			rules)
+				run_ctl rules
+				;;
+			devices)
+				run_ctl devices
+				;;
+			relays)
+				run_ctl relays
+				;;
+			flow_close)
+				input="$(cat)"
+				fid="$(printf '%s' "$input" | jsonfilter -e '@.flow_id' 2>/dev/null || echo 0)"
+				edge="$(printf '%s' "$input" | jsonfilter -e '@.origin_edge_id' 2>/dev/null || true)"
+				dev="$(printf '%s' "$input" | jsonfilter -e '@.device_id' 2>/dev/null || true)"
+				is_uint "$fid" || fid=0
+				case "$edge" in *[!a-zA-Z0-9._-]*) edge="" ;; esac
+				case "$dev" in *[!a-zA-Z0-9._-]*) dev="" ;; esac
+				if [ "$fid" -eq 0 ] && [ -z "$edge" ] && [ -z "$dev" ]; then
+					printf '{"error":"flow_id, origin_edge_id, or device_id required"}\n'
+					exit 0
+				fi
+				run_ctl flow-close -flow="$fid" -edge="$edge" -device="$dev"
+				;;
+			events)
+				run_ctl events
+				;;
+			netplan)
+				api="$(get_api)"
+				token="$(get_token)"
+				if ! NEXORA_API_TOKEN="$token" "$CTL" -api "$api" -json netplan-live 2>/dev/null; then
+					if [ -r /var/run/nexora/edge.json ]; then
+						"$CTL" netplan /var/run/nexora/edge.json 2>/dev/null || printf '{"error":"netplan unavailable"}\n'
+					else
+						printf '{"error":"daemon unreachable and no runtime config"}\n'
+					fi
+				fi
+				;;
+			diagnostics)
+				run_ctl diag
+				;;
+			drain)
+				input="$(cat)"
+				pid="$(printf '%s' "$input" | jsonfilter -e '@.path_id' 2>/dev/null || echo 0)"
+				stag="$(printf '%s' "$input" | jsonfilter -e '@.session_tag' 2>/dev/null || true)"
+				if ! is_uint "$pid" || [ "$pid" -lt 1 ]; then
+					printf '{"error":"invalid path_id"}\n'
+					exit 0
+				fi
+				if [ -n "$stag" ]; then
+					if ! is_hex "$stag"; then
+						printf '{"error":"invalid session_tag"}\n'
+						exit 0
+					fi
+					run_ctl drain "$pid" "$stag"
+				else
+					run_ctl drain "$pid"
+				fi
+				;;
+			rekey)
+				run_ctl rekey
+				;;
+			keygen)
+				input="$(cat)"
+				ref="$(printf '%s' "$input" | jsonfilter -e '@.ref' 2>/dev/null || echo edge-openwrt)"
+				case "$ref" in
+					''|*[!a-zA-Z0-9._-]*)
+						ref="edge-openwrt"
+						;;
+				esac
+				"$CTL" keygen -ref="$ref" 2>/dev/null || printf '{"error":"keygen failed"}\n'
+				;;
+		esac
+		;;
+esac

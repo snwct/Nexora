@@ -1,0 +1,19 @@
+# Native Mihomo rule & sub-rule policy for Nexora Main Gateway.
+#
+# Semantics:
+# - DIRECT means exiting via THIS Gateway's public interface (traffic still traverses Edge -> Main Gateway).
+# - HK-NEXT forwards the original L3 IP packets over an outbound Nexora multi-path relay session to the HK node,
+#   preserving origin_edge_id, device_id, device_name, and tags across hops.
+# - Outer device tag -> sub-rule selection is configured in multihop-main-gateway.json (mihomo.tag_bindings).
+
+rules:
+  - MATCH,DIRECT
+
+sub-rules:
+  cn-direct-hk:
+    - GEOSITE,cn,DIRECT
+    - GEOIP,CN,DIRECT,no-resolve
+    - MATCH,HK-NEXT
+
+  hk-only:
+    - MATCH,HK-NEXT

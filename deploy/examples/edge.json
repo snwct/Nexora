@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "role": "edge",
+  "identity": {
+    "key_ref": "edge-home-01",
+    "edge_id": "11111111111111111111111111111111",
+    "gateway_id": "22222222222222222222222222222222",
+    "handle": "3333333333333333",
+    "psk": "44444444444444444444444444444444",
+    "network_domain": 1,
+    "allowed_egresses": [1],
+    "allowed_prefixes": ["192.168.1.0/24"]
+  },
+  "wans": [
+    {
+      "id": 1,
+      "name": "wan1",
+      "interface": "eth1",
+      "mark": 257,
+      "route_table": 101,
+      "uplink_bps": 100000000,
+      "downlink_bps": 100000000,
+      "independent": true,
+      "cost": 10,
+      "enabled": true
+    },
+    {
+      "id": 2,
+      "name": "wan2",
+      "interface": "eth2",
+      "mark": 258,
+      "route_table": 102,
+      "uplink_bps": 100000000,
+      "downlink_bps": 100000000,
+      "independent": true,
+      "cost": 10,
+      "enabled": true
+    }
+  ],
+  "gateways": [
+    {
+      "id": "gw-a",
+      "name": "Gateway A",
+      "bootstrap_addr": "198.51.100.10:4433",
+      "udp_endpoints": ["198.51.100.10:4433"],
+      "addr_family": 4,
+      "allow_tcp_fallback": true,
+      "enabled": true
+    }
+  ],
+  "egresses": [
+    {
+      "id": 1,
+      "name": "gw-a-primary",
+      "epoch": 1,
+      "gateway_id": "gw-a",
+      "tun_name": "nexora0",
+      "tun_mtu": 1280,
+      "tun_addr_v4": "100.64.200.2/30",
+      "ipv6_mode": "disabled",
+      "uplink_bps": 180000000,
+      "downlink_bps": 180000000,
+      "cost": 10
+    }
+  ],
+  "policies": {
+    "local_prefixes": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+    "rules": [
+      {
+        "id": "direct-cidr-wan1",
+        "tier": 3,
+        "priority": 10,
+        "dst_prefixes": ["203.0.113.0/24"],
+        "action": "direct",
+        "direct_wan_id": 1
+      },
+      {
+        "id": "direct-sni-sample",
+        "tier": 4,
+        "priority": 10,
+        "domains": ["direct.example.com"],
+        "snis": ["direct.example.com"],
+        "action": "direct"
+      },
+      {
+        "id": "dns-control",
+        "tier": 5,
+        "priority": 10,
+        "proto": 17,
+        "dst_port_min": 53,
+        "dst_port_max": 53,
+        "action": "egress",
+        "egress_id": 1,
+        "class": "control"
+      }
+    ],
+    "default_action": "egress",
+    "default_egress": 1,
+    "default_fail_closed": false
+  },
+  "dns": {
+    "enabled": true,
+    "listen_addr": "127.0.0.1:5353",
+    "protocol": "both",
+    "direct_upstreams": ["udp://223.5.5.5:53", "tcp://119.29.29.29:53"],
+    "remote_upstreams": ["udp://100.64.200.1:5353", "tcp://100.64.200.1:5353", "udp://1.1.1.1:53"],
+    "bootstrap_upstreams": ["udp://223.5.5.5:53"],
+    "filter_aaaa_on_v6_disabled": true,
+    "min_ttl_sec": 30,
+    "max_ttl_sec": 3600,
+    "dnsmasq_compat": false
+  },
+  "sni": {
+    "enabled": true,
+    "mode": "observe",
+    "listen_addr": ":9443",
+    "ports": [443],
+    "cache_ip_ttl_sec": 300
+  },
+  "recovery": {
+    "max_attempts": 1,
+    "deadline_ms": 150,
+    "allow_realtime_dup": false,
+    "max_repair_ratio": 0.15
+  },
+  "limits": {
+    "max_flows": 16384,
+    "max_paths": 16,
+    "total_cache_bytes": 25165824,
+    "suspend_ttl_sec": 60,
+    "memory_warn_bytes": 134217728
+  },
+  "platform": {
+    "enable_linux_net": true,
+    "nft_table": "nexora",
+    "mark_mask": 16711680,
+    "mark_shift": 16,
+    "route_rule_base_prio": 12000,
+    "swanix_compat": true
+  },
+  "observability": {
+    "listen_addr": "127.0.0.1:9480",
+    "metrics_interval_ms": 1000,
+    "log_level": "info"
+  }
+}

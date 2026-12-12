@@ -1,0 +1,53 @@
+{
+  "admin/network/nexora": {
+    "title": "Nexora",
+    "order": 65,
+    "action": {
+      "type": "firstchild"
+    },
+    "depends": {
+      "acl": [ "luci-app-nexora" ],
+      "uci": { "nexora": true }
+    }
+  },
+  "admin/network/nexora/overview": {
+    "title": "Overview",
+    "order": 10,
+    "action": {
+      "type": "view",
+      "path": "nexora/overview"
+    }
+  },
+  "admin/network/nexora/settings": {
+    "title": "Interfaces & Gateways",
+    "order": 20,
+    "action": {
+      "type": "view",
+      "path": "nexora/settings"
+    }
+  },
+  "admin/network/nexora/rules": {
+    "title": "Policy & Flows",
+    "order": 30,
+    "action": {
+      "type": "view",
+      "path": "nexora/rules"
+    }
+  },
+  "admin/network/nexora/gateway": {
+    "title": "Remote Gateway",
+    "order": 35,
+    "action": {
+      "type": "view",
+      "path": "nexora/gateway"
+    }
+  },
+  "admin/network/nexora/diagnostics": {
+    "title": "Events & Diagnostics",
+    "order": 40,
+    "action": {
+      "type": "view",
+      "path": "nexora/diagnostics"
+    }
+  }
+}

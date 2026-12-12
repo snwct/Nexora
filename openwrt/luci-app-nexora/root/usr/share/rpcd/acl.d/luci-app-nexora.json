@@ -1,0 +1,17 @@
+{
+  "luci-app-nexora": {
+    "description": "Grant access to Nexora UCI configuration and runtime status",
+    "read": {
+      "uci": [ "nexora" ],
+      "ubus": {
+        "luci.nexora": [ "status", "history", "flows", "rules", "devices", "relays", "events", "netplan", "diagnostics", "gateways", "gw_status", "gw_config", "gw_rules", "gw_flows", "gw_devices", "gw_relays", "gw_events" ]
+      }
+    },
+    "write": {
+      "uci": [ "nexora" ],
+      "ubus": {
+        "luci.nexora": [ "drain", "rekey", "keygen", "flow_close", "gw_validate", "gw_apply", "gw_flow_close", "gw_rekey" ]
+      }
+    }
+  }
+}

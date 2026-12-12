@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "role": "gateway",
+  "identity": {
+    "key_ref": "gw-hk",
+    "gateway_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "network_domain": 1,
+    "listen_tcp": "0.0.0.0:4433",
+    "listen_udp": "0.0.0.0:4433"
+  },
+  "peers": [
+    {
+      "key_ref": "main-to-hk",
+      "edge_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "handle": "cccccccccccccccc",
+      "psk": "dddddddddddddddddddddddddddddddd",
+      "network_domain": 1,
+      "allowed_egresses": [1],
+      "allowed_prefixes": ["192.168.10.0/24", "fd7e:6e78:10::/48"],
+      "allowed_tags": ["*"],
+      "allow_remote_mgmt": true
+    }
+  ],
+  "egresses": [
+    {
+      "id": 1,
+      "name": "hk-public-exit",
+      "epoch": 1,
+      "tun_name": "nexora0",
+      "tun_mtu": 1280,
+      "tun_addr_v4": "100.64.201.1/30",
+      "tun_addr_v6": "fd7e:6e78:201::1/126",
+      "snat_interface": "eth0",
+      "ipv6_mode": "nat66",
+      "uplink_bps": 200000000,
+      "downlink_bps": 200000000
+    }
+  ],
+  "mihomo": {
+    "enabled": true,
+    "default_direct_label": "香港出口",
+    "rules": [
+      "MATCH,DIRECT"
+    ]
+  },
+  "dns": {
+    "enabled": true,
+    "listen_addr": ":5353",
+    "protocol": "both",
+    "upstreams": ["udp://1.1.1.1:53", "tcp://8.8.8.8:53"],
+    "min_ttl_sec": 30,
+    "max_ttl_sec": 3600
+  },
+  "gateway_budget": {
+    "metering_mode": "per_direction",
+    "rx_cap_bps": 200000000,
+    "tx_cap_bps": 200000000,
+    "reserved_bps": 10000000,
+    "alpha_uplink": 1.06,
+    "alpha_downlink": 1.06
+  },
+  "platform": {
+    "enable_linux_net": true,
+    "nft_table": "nexora"
+  },
+  "observability": {
+    "listen_addr": "127.0.0.1:9482",
+    "metrics_interval_ms": 1000,
+    "log_level": "info"
+  }
+}

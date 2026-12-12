@@ -1,0 +1,45 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# netifd hotplug notification hook for Nexora WAN state updates.
+
+# Trigger on ifup/ifdown only (skip noisy periodic ifupdate RA/DHCP storms, M-14).
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifdown" ] || exit 0
+[ -x /etc/init.d/nexora ] || exit 0
+
+. /lib/functions.sh
+
+config_load nexora
+config_get_bool enabled main enabled 0
+[ "$enabled" -eq 1 ] || exit 0
+
+L3_DEV="$DEVICE"
+if [ -z "$L3_DEV" ] && [ -n "$INTERFACE" ] && command -v ubus >/dev/null 2>&1; then
+	L3_DEV="$(ubus call "network.interface.${INTERFACE}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)"
+fi
+
+MATCHED=0
+check_wan_match() {
+	local sec="$1"
+	local wan_en wan_iface
+	config_get_bool wan_en "$sec" enabled 1
+	[ "$wan_en" -eq 1 ] || return 0
+	config_get wan_iface "$sec" interface ""
+	if [ "$sec" = "$INTERFACE" ] || { [ -n "$wan_iface" ] && { [ "$wan_iface" = "$DEVICE" ] || [ "$wan_iface" = "$L3_DEV" ] || [ "$wan_iface" = "$INTERFACE" ]; }; }; then
+		MATCHED=1
+	fi
+}
+
+config_foreach check_wan_match wan
+[ "$MATCHED" -eq 1 ] || exit 0
+
+LOCK_FILE="/var/run/nexora/hotplug.lock"
+mkdir -m 0700 -p /var/run/nexora
+if command -v flock >/dev/null 2>&1; then
+	(
+		flock -n 9 || exit 0
+		sleep 1
+		/etc/init.d/nexora reload >/dev/null 2>&1
+	) 9>"$LOCK_FILE" &
+else
+	/etc/init.d/nexora reload >/dev/null 2>&1 &
+fi

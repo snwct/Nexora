@@ -1,0 +1,15 @@
+# Build outputs (prefer out-of-tree OUT_DIR)
+/bin/
+/dist/
+/out/
+/build/
+*.exe
+*.test
+*.out
+*.prof
+
+# Local runtime state & private configs
+*.local.json
+*.key
+*.pem
+.DS_Store

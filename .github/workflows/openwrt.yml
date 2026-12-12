@@ -1,0 +1,94 @@
+name: OpenWrt Packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'cmd/**'
+      - 'internal/**'
+      - 'web/**'
+      - 'openwrt/**'
+      - '.github/workflows/openwrt.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipk:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64
+            sdk_image: openwrt/sdk:x86-64-24.10.0
+            goarch: amd64
+            goextra: ""
+          - name: aarch64_generic
+            sdk_image: openwrt/sdk:armsr-armv8-24.10.0
+            goarch: arm64
+            goextra: ""
+          - name: aarch64_cortex-a53
+            sdk_image: openwrt/sdk:mediatek-filogic-24.10.0
+            goarch: arm64
+            goextra: ""
+          - name: mipsel_24kc
+            sdk_image: openwrt/sdk:ramips-mt7621-24.10.0
+            goarch: mipsle
+            goextra: "GOMIPS=softfloat"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Cross-compile Go binaries for ${{ matrix.name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse --short=12 HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          TAG="$(git describe --tags --exact-match 2>/dev/null || echo 'v1.0.0')"
+          PKG_VER="${TAG#v}"
+          if [[ ! "$PKG_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$ ]]; then
+            PKG_VER="1.0.0"
+          fi
+          echo "PKG_VER=${PKG_VER}" >> "$GITHUB_ENV"
+          LDFLAGS="-s -w -X github.com/nexora-net/nexora/internal/version.Version=v${PKG_VER} -X github.com/nexora-net/nexora/internal/version.Commit=${COMMIT} -X github.com/nexora-net/nexora/internal/version.BuildDate=${DATE}"
+          mkdir -p "${RUNNER_TEMP}/dist"
+          env CGO_ENABLED=0 GOOS=linux GOARCH="${{ matrix.goarch }}" ${{ matrix.goextra }} \
+            go build -trimpath -ldflags "$LDFLAGS" -o "${RUNNER_TEMP}/dist/nexora-edge" ./cmd/nexora-edge
+          env CGO_ENABLED=0 GOOS=linux GOARCH="${{ matrix.goarch }}" ${{ matrix.goextra }} \
+            go build -trimpath -ldflags "$LDFLAGS" -o "${RUNNER_TEMP}/dist/nexoractl" ./cmd/nexoractl
+      - name: Build OpenWrt IPK with SDK (${{ matrix.name }})
+        shell: bash
+        env:
+          PKG_VER: ${{ env.PKG_VER }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ipk-out"
+          chmod 0777 "${RUNNER_TEMP}/ipk-out"
+          docker run --rm \
+            -e "PKG_VER=${PKG_VER}" \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${RUNNER_TEMP}/dist:/dist:ro" \
+            -v "${RUNNER_TEMP}/ipk-out:/out" \
+            "${{ matrix.sdk_image }}" \
+            bash -lc '
+              set -euo pipefail
+              ./scripts/feeds update base packages luci
+              ./scripts/feeds install luci-base
+              cp -r /src/openwrt/package/nexora package/nexora
+              cp -r /src/openwrt/luci-app-nexora package/luci-app-nexora
+              make defconfig
+              make package/nexora/compile NEXORA_SRC=/src NEXORA_DIST=/dist NEXORA_PKG_VERSION="${PKG_VER}" V=s
+              make package/luci-app-nexora/compile NEXORA_SRC=/src NEXORA_DIST=/dist NEXORA_PKG_VERSION="${PKG_VER}" V=s
+              find bin/packages -type f \( -name "nexora*.ipk" -o -name "luci-*nexora*.ipk" -o -name "nexora*.apk" -o -name "luci-*nexora*.apk" \) -exec cp {} /out/ \;
+              find /out -maxdepth 1 -type f \( -name "nexora_*.ipk" -o -name "nexora-*.apk" \) | grep -q . || { echo "missing nexora package in /out" >&2; exit 1; }
+              find /out -maxdepth 1 -type f \( -name "luci-app-nexora_*.ipk" -o -name "luci-app-nexora-*.apk" \) | grep -q . || { echo "missing luci-app-nexora package in /out" >&2; exit 1; }
+            '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openwrt-${{ matrix.name }}
+          path: ${{ runner.temp }}/ipk-out/*
+          if-no-files-found: error

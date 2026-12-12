@@ -1,0 +1,1142 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Nexora"
+msgstr ""
+
+msgid "Overview"
+msgstr ""
+
+msgid "Interfaces & Gateways"
+msgstr ""
+
+msgid "Policy & Flows"
+msgstr ""
+
+msgid "Events & Diagnostics"
+msgstr ""
+
+msgid "Unavailable: "
+msgstr ""
+
+msgid "offline"
+msgstr ""
+
+msgid "No recorded events."
+msgstr ""
+
+msgid "Netplan unavailable"
+msgstr ""
+
+msgid "Diagnostics export failed: "
+msgstr ""
+
+msgid "unavailable"
+msgstr ""
+
+msgid "Export Redacted Diagnostics JSON"
+msgstr ""
+
+msgid "Operational Timeline"
+msgstr ""
+
+msgid "Time"
+msgstr ""
+
+msgid "Severity"
+msgstr ""
+
+msgid "Category"
+msgstr ""
+
+msgid "Message"
+msgstr ""
+
+msgid "Linux Netplan Preview (nftables / iproute2)"
+msgstr ""
+
+msgid "Waiting for samples..."
+msgstr ""
+
+msgid "unreachable"
+msgstr ""
+
+msgid "Nexora daemon is not running or unreachable: "
+msgstr ""
+
+msgid "Daemon offline."
+msgstr ""
+
+msgid "Effective Down / Up"
+msgstr ""
+
+msgid "Wire: "
+msgstr ""
+
+msgid "Active Paths / Sessions"
+msgstr ""
+
+msgid "Carrier: includes TCP fallback"
+msgstr ""
+
+msgid "Carrier: native UDP"
+msgstr ""
+
+msgid "Active Flows"
+msgstr ""
+
+msgid "Reorder avg: "
+msgstr ""
+
+msgid "Repair / Drops"
+msgstr ""
+
+msgid "Reasm: "
+msgstr ""
+
+msgid "Queue: "
+msgstr ""
+
+msgid "Memory"
+msgstr ""
+
+msgid "Warn limit: "
+msgstr ""
+
+msgid "Split DNS / SNI"
+msgstr ""
+
+msgid "DNS off"
+msgstr ""
+
+msgid "SNI off"
+msgstr ""
+
+msgid "Direct: "
+msgstr ""
+
+msgid "Egress: "
+msgstr ""
+
+msgid "No active paths."
+msgstr ""
+
+msgid "Path drain failed: "
+msgstr ""
+
+msgid "Path draining requested: P"
+msgstr ""
+
+msgid "Drain"
+msgstr ""
+
+msgid "No active sessions."
+msgstr ""
+
+msgid "Key rotation failed: "
+msgstr ""
+
+msgid "UDP key update initiated."
+msgstr ""
+
+msgid "Rotate Session Keys"
+msgstr ""
+
+msgid "Nexora Multi-Path Aggregation"
+msgstr ""
+
+msgid "Throughput Trend (120s) — Down / Up / Wire / Repair"
+msgstr ""
+
+msgid "Per-Path SRTT (ms)"
+msgstr ""
+
+msgid "Path Weight & Congestion Window"
+msgstr ""
+
+msgid "Active Paths"
+msgstr ""
+
+msgid "Path"
+msgstr ""
+
+msgid "WAN"
+msgstr ""
+
+msgid "State"
+msgstr ""
+
+msgid "Carrier"
+msgstr ""
+
+msgid "Outer MTU"
+msgstr ""
+
+msgid "SRTT / Var"
+msgstr ""
+
+msgid "Loss"
+msgstr ""
+
+msgid "In-Flight / Cwnd"
+msgstr ""
+
+msgid "Pacing"
+msgstr ""
+
+msgid "Action"
+msgstr ""
+
+msgid "Sessions"
+msgstr ""
+
+msgid "Session Tag"
+msgstr ""
+
+msgid "Epoch"
+msgstr ""
+
+msgid "Key Epoch"
+msgstr ""
+
+msgid "Key Ref"
+msgstr ""
+
+msgid "Flows"
+msgstr ""
+
+msgid "Egress Routing Rules & Active Flows"
+msgstr ""
+
+msgid "New connections are evaluated in priority order and pinned to one Egress for their lifetime. Rule reloads affect new connections only."
+msgstr ""
+
+msgid "Default Policy"
+msgstr ""
+
+msgid "Default Action"
+msgstr ""
+
+msgid "Aggregate via Egress"
+msgstr ""
+
+msgid "Local Direct"
+msgstr ""
+
+msgid "Block"
+msgstr ""
+
+msgid "Default Egress ID"
+msgstr ""
+
+msgid "Default Egress Group"
+msgstr ""
+
+msgid "Fail-Closed when Default Egress Unhealthy"
+msgstr ""
+
+msgid "Custom Policy Rules"
+msgstr ""
+
+msgid "Rule ID"
+msgstr ""
+
+msgid "Priority Tier"
+msgstr ""
+
+msgid "2: Block"
+msgstr ""
+
+msgid "3: Device / CIDR"
+msgstr ""
+
+msgid "4: Domain"
+msgstr ""
+
+msgid "5: Proto / Port"
+msgstr ""
+
+msgid "Order"
+msgstr ""
+
+msgid "Source Prefixes"
+msgstr ""
+
+msgid "Destination Prefixes"
+msgstr ""
+
+msgid "Destination Domains"
+msgstr ""
+
+msgid "TLS / QUIC SNI Hostnames"
+msgstr ""
+
+msgid "IP Protocol (6=TCP, 17=UDP)"
+msgstr ""
+
+msgid "Dest Port Min"
+msgstr ""
+
+msgid "Dest Port Max"
+msgstr ""
+
+msgid "Egress"
+msgstr ""
+
+msgid "Direct"
+msgstr ""
+
+msgid "Egress ID"
+msgstr ""
+
+msgid "Egress Group"
+msgstr ""
+
+msgid "Direct WAN ID (optional, action=direct)"
+msgstr ""
+
+msgid "Traffic Class"
+msgstr ""
+
+msgid "Auto"
+msgstr ""
+
+msgid "Reorder Budget Override (ms)"
+msgstr ""
+
+msgid "Fail-Closed"
+msgstr ""
+
+msgid "No active flows."
+msgstr ""
+
+msgid "No custom rules loaded."
+msgstr ""
+
+msgid "Policy Rule Hit Counters"
+msgstr ""
+
+msgid "Tier"
+msgstr ""
+
+msgid "Target Egress / Group / WAN"
+msgstr ""
+
+msgid "Domains / SNI"
+msgstr ""
+
+msgid "Class"
+msgstr ""
+
+msgid "Hits"
+msgstr ""
+
+msgid "Active Flows & RouteBinding Explanation"
+msgstr ""
+
+msgid "Flow"
+msgstr ""
+
+msgid "Device / Tags"
+msgstr ""
+
+msgid "Source -> Dest"
+msgstr ""
+
+msgid "Actual Exit"
+msgstr ""
+
+msgid "Policy / Rule"
+msgstr ""
+
+msgid "Rx / Tx Bytes"
+msgstr ""
+
+msgid "Nexora Interfaces & Gateways"
+msgstr ""
+
+msgid "Configure Edge credentials, physical WAN path budgets, remote Gateways, and Egress TUN domains. All rate fields are explicit bits per second (bps)."
+msgstr ""
+
+msgid "Global & Identity"
+msgstr ""
+
+msgid "Enable Nexora"
+msgstr ""
+
+msgid "Credential Label (non-secret)"
+msgstr ""
+
+msgid "Edge ID (32 hex chars)"
+msgstr ""
+
+msgid "Gateway ID (32 hex chars)"
+msgstr ""
+
+msgid "Peer Handle (16 hex chars)"
+msgstr ""
+
+msgid "Pre-Shared Key (32 hex chars)"
+msgstr ""
+
+msgid "Generate Credentials"
+msgstr ""
+
+msgid "Generate New Key Material"
+msgstr ""
+
+msgid "Credential generation failed: "
+msgstr ""
+
+msgid "unknown error"
+msgstr ""
+
+msgid "Generated Credential Pair"
+msgstr ""
+
+msgid "Copy these values into both Edge and Gateway configuration:"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Network Domain ID"
+msgstr ""
+
+msgid "Authorized Egress IDs"
+msgstr ""
+
+msgid "Authorized LAN Source Prefixes"
+msgstr ""
+
+msgid "Local Direct Bypass Prefixes"
+msgstr ""
+
+msgid "Manage Linux TUN / nftables / Policy Routes"
+msgstr ""
+
+msgid "Isolated nftables Table Name"
+msgstr ""
+
+msgid "Firewall Mark Mask (Swanix-safe)"
+msgstr ""
+
+msgid "Firewall Mark Bit Shift"
+msgstr ""
+
+msgid "Policy Route Base Priority"
+msgstr ""
+
+msgid "Swanix Mark Compatibility"
+msgstr ""
+
+msgid "Local Management API Address"
+msgstr ""
+
+msgid "Management API Bearer Token (optional)"
+msgstr ""
+
+msgid "Max Active Flows"
+msgstr ""
+
+msgid "Max Active Paths"
+msgstr ""
+
+msgid "Session Suspend TTL (sec)"
+msgstr ""
+
+msgid "Finite ARQ Max Attempts"
+msgstr ""
+
+msgid "ARQ Deadline (ms)"
+msgstr ""
+
+msgid "Max Repair Overhead Ratio (0..1)"
+msgstr ""
+
+msgid "Allow Realtime Packet Duplication"
+msgstr ""
+
+msgid "Physical WAN Paths"
+msgstr ""
+
+msgid "Enable"
+msgstr ""
+
+msgid "WAN ID"
+msgstr ""
+
+msgid "Name"
+msgstr ""
+
+msgid "Linux Interface"
+msgstr ""
+
+msgid "Local Source IP"
+msgstr ""
+
+msgid "Next-Hop Gateway (IPv4/v6)"
+msgstr ""
+
+msgid "Next-Hop IPv6 Gateway (dual-stack)"
+msgstr ""
+
+msgid "SO_MARK"
+msgstr ""
+
+msgid "Route Table"
+msgstr ""
+
+msgid "Uplink Budget (bps)"
+msgstr ""
+
+msgid "Downlink Budget (bps)"
+msgstr ""
+
+msgid "Shared Bottleneck Group"
+msgstr ""
+
+msgid "Independent Upstream"
+msgstr ""
+
+msgid "Path Cost"
+msgstr ""
+
+msgid "Remote Gateways"
+msgstr ""
+
+msgid "Gateway Key"
+msgstr ""
+
+msgid "Display Name"
+msgstr ""
+
+msgid "Bootstrap TCP Address (host:port)"
+msgstr ""
+
+msgid "UDP Data Endpoints (ip:port)"
+msgstr ""
+
+msgid "Outer Address Family"
+msgstr ""
+
+msgid "Allow Explicit TCP Degraded Carrier"
+msgstr ""
+
+msgid "Egress Domains"
+msgstr ""
+
+msgid "Egress Epoch"
+msgstr ""
+
+msgid "Owner Gateway"
+msgstr ""
+
+msgid "TUN Device"
+msgstr ""
+
+msgid "TUN MTU (>=1280)"
+msgstr ""
+
+msgid "TUN IPv4 CIDR"
+msgstr ""
+
+msgid "TUN IPv6 CIDR"
+msgstr ""
+
+msgid "IPv6 Mode"
+msgstr ""
+
+msgid "Disabled"
+msgstr ""
+
+msgid "Routed Prefix"
+msgstr ""
+
+msgid "NAT66"
+msgstr ""
+
+msgid "Delegated IPv6 Prefixes"
+msgstr ""
+
+msgid "Allowed Path IDs (optional)"
+msgstr ""
+
+msgid "Per-Egress DNS Upstreams (optional)"
+msgstr ""
+
+msgid "Uplink Cap (bps)"
+msgstr ""
+
+msgid "Downlink Cap (bps)"
+msgstr ""
+
+msgid "Egress Cost"
+msgstr ""
+
+msgid "Egress Groups"
+msgstr ""
+
+msgid "Group Name"
+msgstr ""
+
+msgid "Selection Strategy"
+msgstr ""
+
+msgid "Priority Order"
+msgstr ""
+
+msgid "Least Active Flows"
+msgstr ""
+
+msgid "Lowest Cost"
+msgstr ""
+
+msgid "Member Egress IDs"
+msgstr ""
+
+msgid "Split-Horizon DNS Forwarder"
+msgstr ""
+
+msgid "Enable Split-Horizon DNS Forwarder"
+msgstr ""
+
+msgid "DNS Listen Address (host:port)"
+msgstr ""
+
+msgid "DNS Listen Protocol"
+msgstr ""
+
+msgid "UDP + TCP"
+msgstr ""
+
+msgid "UDP only"
+msgstr ""
+
+msgid "TCP only"
+msgstr ""
+
+msgid "Allowed DNS Client CIDRs (optional)"
+msgstr ""
+
+msgid "Direct / Local DNS Upstreams (udp:// or tcp://)"
+msgstr ""
+
+msgid "Remote Egress DNS Upstreams (udp:// or tcp://)"
+msgstr ""
+
+msgid "Bootstrap DNS Upstreams (Gateway hostname resolution)"
+msgstr ""
+
+msgid "Filter AAAA when Egress IPv6 Disabled"
+msgstr ""
+
+msgid "Min Dynamic Set TTL (sec)"
+msgstr ""
+
+msgid "Max Dynamic Set TTL (sec)"
+msgstr ""
+
+msgid "Auto-configure OpenWrt dnsmasq Upstream Forwarding"
+msgstr ""
+
+msgid "TLS / QUIC SNI Routing"
+msgstr ""
+
+msgid "Enable SNI Routing"
+msgstr ""
+
+msgid "SNI Inspection Mode"
+msgstr ""
+
+msgid "Observe (passive TUN TLS/QUIC SNI -> nft dynamic set)"
+msgstr ""
+
+msgid "Redirect (transparent TCP REDIRECT for first-connection SNI + passive QUIC)"
+msgstr ""
+
+msgid "Transparent SNI Listener (Redirect mode)"
+msgstr ""
+
+msgid "Redirected TLS Ports"
+msgstr ""
+
+msgid "Observed SNI IP Cache TTL (sec)"
+msgstr ""
+
+msgid "Device Directory & Tags"
+msgstr ""
+
+msgid "Device ID"
+msgstr ""
+
+msgid "Device Name"
+msgstr ""
+
+msgid "Policy Tags"
+msgstr ""
+
+msgid "Bound MAC Addresses"
+msgstr ""
+
+msgid "Static IP Addresses"
+msgstr ""
+
+msgid "Device Subnets (CIDR)"
+msgstr ""
+
+msgid "DHCP Hostnames"
+msgstr ""
+
+msgid "Require Tag Context on Gateway"
+msgstr ""
+
+msgid "Discovered Devices & Policy Tags"
+msgstr ""
+
+msgid "Origin Edge"
+msgstr ""
+
+msgid "Device"
+msgstr ""
+
+msgid "Observed IP / MAC"
+msgstr ""
+
+msgid "No devices discovered yet."
+msgstr ""
+
+msgid "Close Flows"
+msgstr ""
+
+msgid "Close flow failed: "
+msgstr ""
+
+msgid "Flow closed: #"
+msgstr ""
+
+msgid "Closed active flows for device: "
+msgstr ""
+
+msgid "; applying saves them inline and reloads live."
+msgstr ""
+
+msgid "Active Paths: "
+msgstr ""
+
+msgid "Add Binding"
+msgstr ""
+
+msgid "Add Next-Hop Relay"
+msgstr ""
+
+msgid "Advanced: Full Server JSON Configuration"
+msgstr ""
+
+msgid "Allow Remote Mgmt"
+msgstr ""
+
+msgid "Allowed Forwarded Source CIDRs (comma-separated)"
+msgstr ""
+
+msgid "Allowed Relays"
+msgstr ""
+
+msgid "Allowed Tags"
+msgstr ""
+
+msgid "Any Tags"
+msgstr ""
+
+msgid "Applied to server (v"
+msgstr ""
+
+msgid "Apply & Save to Server"
+msgstr ""
+
+msgid "Apply to server failed: "
+msgstr ""
+
+msgid "Binding ID"
+msgstr ""
+
+msgid "Closed server flow #"
+msgstr ""
+
+msgid "Combined RX + TX"
+msgstr ""
+
+msgid "Combined RX+TX Cap (bps)"
+msgstr ""
+
+msgid "Config: v"
+msgstr ""
+
+msgid "Connected"
+msgstr ""
+
+msgid "DNS Upstreams (one per line, udp:// or tcp://)"
+msgstr ""
+
+msgid "Default Direct Exit Label"
+msgstr ""
+
+msgid "Default Tags"
+msgstr ""
+
+msgid "Delete"
+msgstr ""
+
+msgid "Device Tag to Sub-Rule Policy Bindings"
+msgstr ""
+
+msgid "Direct (exit from this server)"
+msgstr ""
+
+msgid "Edge ID"
+msgstr ""
+
+msgid "Edit native Mihomo rules, sub-rules, and rule-providers directly. Validated and hot-reloaded on the server without restart."
+msgstr ""
+
+msgid "Enable Relay"
+msgstr ""
+
+msgid "Enable Server DNS"
+msgstr ""
+
+msgid "Enable Server Mihomo Policy Engine"
+msgstr ""
+
+msgid "Exclude Tags"
+msgstr ""
+
+msgid "Explicitly allow direct exit"
+msgstr ""
+
+msgid "Extra Allowed Source CIDRs (one per line, optional)"
+msgstr ""
+
+msgid "Extra DHCP Lease Files (optional)"
+msgstr ""
+
+msgid "Failed to discover remote Gateways: "
+msgstr ""
+
+msgid "Failed to load server config: "
+msgstr ""
+
+msgid "Failure Policy"
+msgstr ""
+
+msgid "Failure Policy (on_failure)"
+msgstr ""
+
+msgid "Fallback Relay Target"
+msgstr ""
+
+msgid "Fallback to backup relay"
+msgstr ""
+
+msgid "Gateway"
+msgstr ""
+
+msgid "Gateway Metering Mode"
+msgstr ""
+
+msgid "GeoIP MMDB Path (optional)"
+msgstr ""
+
+msgid "GeoIP.dat Path (optional)"
+msgstr ""
+
+msgid "GeoSite.dat Path (optional)"
+msgstr ""
+
+msgid "Human-readable label shown for DIRECT traffic exiting this server (e.g. Main Server Direct)."
+msgstr ""
+
+msgid "Insert Sample Template"
+msgstr ""
+
+msgid "Invalid configuration: "
+msgstr ""
+
+msgid "JSON parse error: "
+msgstr ""
+
+msgid "Keep Reject so explicit policy targets never silently leak to DIRECT."
+msgstr ""
+
+msgid "Live Server Flows, Rule Hits & Relays"
+msgstr ""
+
+msgid "Load Forms from JSON"
+msgstr ""
+
+msgid "Load server config first"
+msgstr ""
+
+msgid "Loaded active rules from server file "
+msgstr ""
+
+msgid "Loaded server configuration v"
+msgstr ""
+
+msgid "Manage connected Gateways (and authorized next-hop relays) directly from Edge over the encrypted Nexora tunnel: edit server Mihomo routing rules, tag-to-sub-rule bindings, server DNS, next-hop relays, peer permissions, and bandwidth budgets."
+msgstr ""
+
+msgid "Matched Rule"
+msgstr ""
+
+msgid "Max Cache TTL (sec)"
+msgstr ""
+
+msgid "Memory only"
+msgstr ""
+
+msgid "Mihomo Rules YAML (rules / sub-rules / rule-providers)"
+msgstr ""
+
+msgid "Min Cache TTL (sec)"
+msgstr ""
+
+msgid "Next-Hop"
+msgstr ""
+
+msgid "Next-Hop Bootstrap TCP (host:port)"
+msgstr ""
+
+msgid "Next-Hop Relay #"
+msgstr ""
+
+msgid "Next-Hop UDP Endpoints (comma-separated)"
+msgstr ""
+
+msgid "No Mihomo rules loaded on server."
+msgstr ""
+
+msgid "No active server flows."
+msgstr ""
+
+msgid "No outbound next-hop relays configured on this server."
+msgstr ""
+
+msgid "No outbound next-hop relays configured."
+msgstr ""
+
+msgid "No peers configured."
+msgstr ""
+
+msgid "No remote Gateway available"
+msgstr ""
+
+msgid "No remote Gateway configured or reachable yet. Configure Edge connection parameters in Interfaces & Gateways first."
+msgstr ""
+
+msgid "No tag bindings configured (all devices use default rules)."
+msgstr ""
+
+msgid "Node: "
+msgstr ""
+
+msgid "Offline"
+msgstr ""
+
+msgid "Online"
+msgstr ""
+
+msgid "Origin Edge ID for Device Tags (optional)"
+msgstr ""
+
+msgid "Origin Edges"
+msgstr ""
+
+msgid "Peer KeyRef"
+msgstr ""
+
+msgid "Per Direction (RX & TX independent)"
+msgstr ""
+
+msgid "Permission: "
+msgstr ""
+
+msgid "Persist to Server Disk"
+msgstr ""
+
+msgid "Persistent"
+msgstr ""
+
+msgid "Policy"
+msgstr ""
+
+msgid "Policy Sub-Rule"
+msgstr ""
+
+msgid "Priority"
+msgstr ""
+
+msgid "RX Cap (bps)"
+msgstr ""
+
+msgid "Refresh List"
+msgstr ""
+
+msgid "Refresh Runtime"
+msgstr ""
+
+msgid "Reject (fail-closed)"
+msgstr ""
+
+msgid "Relay Credential Label (key_ref)"
+msgstr ""
+
+msgid "Relay Edge ID (32 hex)"
+msgstr ""
+
+msgid "Relay Gateway ID (32 hex)"
+msgstr ""
+
+msgid "Relay Handle (16 hex)"
+msgstr ""
+
+msgid "Relay PSK (keep ***redacted*** to preserve)"
+msgstr ""
+
+msgid "Reload Config"
+msgstr ""
+
+msgid "Reloaded forms from JSON editor."
+msgstr ""
+
+msgid "Remote Gateway"
+msgstr ""
+
+msgid "Remote Gateway Management & Routing"
+msgstr ""
+
+msgid "Remote Management Authorized"
+msgstr ""
+
+msgid "Remote Management Disabled on Server (set peers[].allow_remote_mgmt=true)"
+msgstr ""
+
+msgid "Remove"
+msgstr ""
+
+msgid "Require Context"
+msgstr ""
+
+msgid "Require Tags"
+msgstr ""
+
+msgid "Reserved Control Bandwidth (bps)"
+msgstr ""
+
+msgid "Rotate Server Key"
+msgstr ""
+
+msgid "Rule"
+msgstr ""
+
+msgid "Saved to "
+msgstr ""
+
+msgid "Self-lockout warning: "
+msgstr ""
+
+msgid "Server Active Flows"
+msgstr ""
+
+msgid "Server DNS Listen Address"
+msgstr ""
+
+msgid "Server Mihomo Rule Hit Counters"
+msgstr ""
+
+msgid "Server Next-Hop Relays (relays[])"
+msgstr ""
+
+msgid "Server Outbound Relays Status"
+msgstr ""
+
+msgid "Server Peer Tag Permissions & Bandwidth Budget"
+msgstr ""
+
+msgid "Server Plain UDP / TCP DNS Forwarder"
+msgstr ""
+
+msgid "Server Routing Rules (Mihomo Sub-Rules)"
+msgstr ""
+
+msgid "Server key rotation initiated."
+msgstr ""
+
+msgid "Server rekey failed: "
+msgstr ""
+
+msgid "Server validation failed: "
+msgstr ""
+
+msgid "Status"
+msgstr ""
+
+msgid "Status: "
+msgstr ""
+
+msgid "Storage: "
+msgstr ""
+
+msgid "Sync Forms to JSON"
+msgstr ""
+
+msgid "Synced form changes to JSON editor."
+msgstr ""
+
+msgid "TX Cap (bps)"
+msgstr ""
+
+msgid "TX Only"
+msgstr ""
+
+msgid "Target"
+msgstr ""
+
+msgid "Target Egress Epoch"
+msgstr ""
+
+msgid "Target Egress ID"
+msgstr ""
+
+msgid "Target Name (used in Mihomo rules)"
+msgstr ""
+
+msgid "Target Server:"
+msgstr ""
+
+msgid "Unavailable"
+msgstr ""
+
+msgid "Unknown"
+msgstr ""
+
+msgid "Unmatched Fallback Action"
+msgstr ""
+
+msgid "Validate Changes"
+msgstr ""
+
+msgid "Validation failed"
+msgstr ""
+
+msgid "Validation passed"
+msgstr ""
+
+msgid "Version: "
+msgstr ""
+
+msgid "persistent"
+msgstr ""
+
+msgid "unnamed"
+msgstr ""

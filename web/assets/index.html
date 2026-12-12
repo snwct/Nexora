@@ -1,0 +1,681 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nexora 控制台</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">Nexora</span>
+      <span id="meta-role" class="pill">--</span>
+      <span id="meta-version" class="muted mono">v1</span>
+    </div>
+    <nav class="tabs" id="nav-tabs">
+      <button class="tab active" data-tab="overview">监控概览</button>
+      <button class="tab" data-tab="paths">路径与预算</button>
+      <button class="tab" data-tab="flows">连接与规则</button>
+      <button class="tab" data-tab="remote">服务端配置</button>
+      <button class="tab" data-tab="config">本机配置</button>
+      <button class="tab" data-tab="events">事件与网络计划</button>
+    </nav>
+    <div class="topbar-actions">
+      <span id="conn-state" class="status-dot">连接中</span>
+      <button id="btn-token" class="btn btn-sm">访问令牌</button>
+      <button id="btn-rekey" class="btn btn-sm">密钥轮换</button>
+      <button id="btn-diag" class="btn btn-sm">导出诊断</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Tab: Overview -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">有效下行 / 上行吞吐</div>
+          <div class="kpi-value mono" id="kpi-goodput">0.0 / 0.0 Mbps</div>
+          <div class="kpi-sub mono" id="kpi-wire">外层口径: 0.0 / 0.0 Mbps</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">活跃路径 / 会话</div>
+          <div class="kpi-value mono" id="kpi-paths">0 / 0</div>
+          <div class="kpi-sub mono" id="kpi-carrier">承载: native_udp</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">活跃流 / 重排等待</div>
+          <div class="kpi-value mono" id="kpi-flows">0</div>
+          <div class="kpi-sub mono" id="kpi-reorder">重排均时延: 0.0 ms | 缺包跳过: 0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">恢复与丢弃</div>
+          <div class="kpi-value mono" id="kpi-repair">0 B</div>
+          <div class="kpi-sub mono" id="kpi-drops">重组丢弃: 0 | 队列丢弃: 0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">内存占用</div>
+          <div class="kpi-value mono" id="kpi-mem">0.0 MiB</div>
+          <div class="kpi-sub mono" id="kpi-mem-cap">告警阈值: 128 MiB</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">分流 DNS / SNI</div>
+          <div class="kpi-value mono" id="kpi-dns-sni">关闭</div>
+          <div class="kpi-sub mono" id="kpi-dns-sub">直连: 0 | 出口: 0 | AAAA过滤: 0</div>
+        </div>
+      </div>
+
+      <div class="chart-grid">
+        <div class="card">
+          <div class="card-head">
+            <h2>吞吐速率趋势 (120s)</h2>
+            <div class="legend">
+              <span class="leg"><i style="background:#1f6feb"></i>有效下行</span>
+              <span class="leg"><i style="background:#2da44e"></i>有效上行</span>
+              <span class="leg"><i style="background:#8b949e"></i>外层总量</span>
+              <span class="leg"><i style="background:#d97706"></i>恢复重传</span>
+            </div>
+          </div>
+          <canvas id="chart-throughput" class="chart-canvas"></canvas>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>各路径 SRTT 延迟与丢包 (120s)</h2>
+            <div class="legend" id="rtt-legend"></div>
+          </div>
+          <canvas id="chart-rtt" class="chart-canvas"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>路径分担权重与在途窗口</h2>
+          <span class="muted mono" id="overview-updated">--</span>
+        </div>
+        <div id="weight-bars" class="bar-list"></div>
+      </div>
+    </section>
+
+    <!-- Tab: Paths & Budgets -->
+    <section id="tab-paths" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>路径明细</h2>
+          <span class="muted">按 PathID 独立统计 RTT、丢包、拥塞窗口与有效外层 MTU</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>PathID</th>
+                <th>WAN</th>
+                <th>状态</th>
+                <th>承载</th>
+                <th>远端地址</th>
+                <th>外层 MTU</th>
+                <th>SRTT / 抖动</th>
+                <th>丢包率</th>
+                <th>在途 / Cwnd</th>
+                <th>Pacing</th>
+                <th>分担权重</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="paths-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head"><h2>会话状态</h2></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>SessionTag</th>
+                  <th>代次</th>
+                  <th>状态</th>
+                  <th>密钥代次</th>
+                  <th>凭据引用</th>
+                  <th>活跃流</th>
+                  <th>待确认控制</th>
+                </tr>
+              </thead>
+              <tbody id="sessions-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>WAN 与出口带宽预算</h2></div>
+          <div id="budget-summary" class="kv-grid mono"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab: Flows & Rules -->
+    <section id="tab-flows" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>活跃连接与设备出口决策</h2>
+          <span class="muted">既有连接保持出口固定，修改设备标签后仅影响新连接，如需立即切换可点右侧关闭旧连接</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>FlowID</th>
+                <th>设备 (来源)</th>
+                <th>标签</th>
+                <th>协议</th>
+                <th>源 → 目标 (域名提示)</th>
+                <th>使用策略</th>
+                <th>命中规则</th>
+                <th>实际出口</th>
+                <th>收 / 发字节</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="flows-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head">
+            <h2>设备目录与标签</h2>
+            <span class="muted">IP / MAC / DHCP 识别稳定 DeviceID 并携带标签快照</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>来源 Edge</th>
+                  <th>设备名称 (ID)</th>
+                  <th>标签</th>
+                  <th>观测 IP / MAC</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="devices-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>协议下一跳中继</h2>
+            <span class="muted">服务端命中下一跳规则后经现有协议发往目标节点</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>目标名</th>
+                  <th>显示名</th>
+                  <th>状态</th>
+                  <th>活跃路径</th>
+                  <th>中继流</th>
+                  <th>失败策略</th>
+                </tr>
+              </thead>
+              <tbody id="relays-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>策略规则命中统计</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>策略 / 层级</th>
+                <th>规则</th>
+                <th>优先级</th>
+                <th>动作 / 目标</th>
+                <th>目标出口 / 组 / WAN</th>
+                <th>域名 / SNI</th>
+                <th>类别</th>
+                <th>累计命中</th>
+              </tr>
+            </thead>
+            <tbody id="rules-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab: Remote Gateway Management -->
+    <section id="tab-remote" class="tab-panel">
+      <div class="card">
+        <div class="remote-bar">
+          <div class="remote-select-wrap">
+            <strong>远程服务端：</strong>
+            <select id="rm-target-select" class="select mono" style="width:auto;min-width:260px;"></select>
+            <button id="rm-btn-refresh-targets" class="btn btn-sm">刷新节点列表</button>
+            <button id="rm-btn-load" class="btn btn-sm">拉取服务端配置</button>
+            <button id="rm-btn-rekey" class="btn btn-sm">服务端密钥轮换</button>
+          </div>
+          <div class="btn-group">
+            <label class="muted" style="display:inline-flex;align-items:center;gap:5px;font-size:12px;">
+              <input type="checkbox" id="rm-persist" checked>
+              持久化写入服务端磁盘
+            </label>
+            <button id="rm-btn-validate" class="btn btn-sm">校验变更</button>
+            <button id="rm-btn-apply" class="btn btn-sm btn-primary">应用到服务端</button>
+          </div>
+        </div>
+        <div id="rm-meta-bar" class="kv-grid mono" style="margin-top:10px;"></div>
+        <div id="rm-feedback" class="feedback-box hidden" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="subtabs" id="rm-subtabs">
+          <button class="subtab active" data-subtab="mihomo">服务端路由规则 (Mihomo)</button>
+          <button class="subtab" data-subtab="dns">服务端 DNS</button>
+          <button class="subtab" data-subtab="relays">下一跳中继 (Relays)</button>
+          <button class="subtab" data-subtab="peers">Peer 权限与带宽预算</button>
+          <button class="subtab" data-subtab="runtime">服务端运行态 (流 / 命中 / 中继)</button>
+          <button class="subtab" data-subtab="json">完整服务端 JSON</button>
+        </div>
+
+        <!-- Subtab: Mihomo Routing -->
+        <div id="rm-sub-mihomo" class="subpanel active">
+          <div class="form-grid">
+            <div class="field-check">
+              <input type="checkbox" id="rm-mh-enabled">
+              <label for="rm-mh-enabled">启用服务端 Mihomo 标签分流策略</label>
+            </div>
+            <div class="field">
+              <label>默认直出展示名称 (default_direct_label)</label>
+              <input id="rm-mh-direct-label" class="input" placeholder="主节点直出">
+            </div>
+            <div class="field">
+              <label>未命中任何规则时动作 (unmatched_action)</label>
+              <select id="rm-mh-unmatched" class="select">
+                <option value="reject">reject（拒绝，避免静默泄漏直出）</option>
+                <option value="direct">direct（从当前服务端出口直出）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>GeoIP MMDB 路径 (可选)</label>
+              <input id="rm-mh-geoip-mmdb" class="input mono" placeholder="/etc/nexora/Country.mmdb">
+            </div>
+            <div class="field">
+              <label>GeoIP.dat 路径 (可选)</label>
+              <input id="rm-mh-geoip-dat" class="input mono" placeholder="/etc/nexora/geoip.dat">
+            </div>
+            <div class="field">
+              <label>GeoSite.dat 路径 (可选)</label>
+              <input id="rm-mh-geosite-dat" class="input mono" placeholder="/etc/nexora/geosite.dat">
+            </div>
+          </div>
+
+          <div class="card-head" style="margin-top:8px;">
+            <h2>设备标签 → 子规则策略绑定 (按优先级数值从小到大匹配)</h2>
+            <button id="rm-btn-add-binding" class="btn btn-sm">+ 新增标签绑定</button>
+          </div>
+          <div class="table-wrap" style="margin-bottom:14px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>绑定 ID</th>
+                  <th>优先级</th>
+                  <th>来源 Edge (逗号分隔, 留空不限)</th>
+                  <th>必含标签 (require_tags)</th>
+                  <th>任一标签 (any_tags)</th>
+                  <th>排除标签 (exclude_tags)</th>
+                  <th>目标子规则集 (policy)</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="rm-bindings-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="card-head">
+            <h2>Mihomo 原生规则 YAML (rules / sub-rules / rule-providers)</h2>
+            <div class="btn-group">
+              <button id="rm-btn-tpl-mihomo" class="btn btn-sm">填入双节点分流示例</button>
+            </div>
+          </div>
+          <p class="muted note" id="rm-rules-file-note">直接编辑服务端 <code>rules</code>、<code>sub-rules</code> 与 <code>rule-providers</code>。提交后自动校验目标中继、规则语法与环路并热生效，无需重启服务端。</p>
+          <textarea id="rm-mh-yaml" class="code-editor mono" style="min-height:280px;" spellcheck="false" placeholder="rules:&#10;  - MATCH,DIRECT&#10;&#10;sub-rules:&#10;  cn-direct-hk:&#10;    - GEOSITE,cn,DIRECT&#10;    - GEOIP,CN,DIRECT,no-resolve&#10;    - MATCH,HK-NEXT"></textarea>
+        </div>
+
+        <!-- Subtab: Server DNS -->
+        <div id="rm-sub-dns" class="subpanel">
+          <p class="muted note">服务端内置明文 UDP / TCP DNS 转发器（自动放行已认证 Edge 网段、TUN 网段与环回地址，支持热切换端口与协议）。</p>
+          <div class="form-grid">
+            <div class="field-check">
+              <input type="checkbox" id="rm-dns-enabled">
+              <label for="rm-dns-enabled">启用服务端 DNS 转发器</label>
+            </div>
+            <div class="field">
+              <label>监听地址 (listen_addr)</label>
+              <input id="rm-dns-listen" class="input mono" placeholder="100.64.200.1:53">
+            </div>
+            <div class="field">
+              <label>监听协议 (protocol)</label>
+              <select id="rm-dns-proto" class="select">
+                <option value="both">UDP + TCP (both)</option>
+                <option value="udp">仅 UDP</option>
+                <option value="tcp">仅 TCP</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>最小缓存 TTL (秒)</label>
+              <input id="rm-dns-min-ttl" type="number" class="input mono" placeholder="30">
+            </div>
+            <div class="field">
+              <label>最大缓存 TTL (秒)</label>
+              <input id="rm-dns-max-ttl" type="number" class="input mono" placeholder="3600">
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label>上游 DNS 服务器（每行一个，仅支持明文 udp:// 或 tcp:// IP[:port]）</label>
+              <textarea id="rm-dns-upstreams" class="textarea-sm mono" placeholder="udp://1.1.1.1:53&#10;tcp://8.8.8.8:53"></textarea>
+            </div>
+            <div class="field">
+              <label>额外允许来源网段 CIDR（每行一个，可选）</label>
+              <textarea id="rm-dns-allow" class="textarea-sm mono" placeholder="10.99.0.0/24"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subtab: Server Relays -->
+        <div id="rm-sub-relays" class="subpanel">
+          <div class="card-head">
+            <h2>服务端出站下一跳中继 (relays[])</h2>
+            <button id="rm-btn-add-relay" class="btn btn-sm">+ 新增下一跳节点</button>
+          </div>
+          <p class="muted note">在服务端直接配置下游中继节点（如香港节点 <code>HK-NEXT</code>）。已有节点的 PSK 保持 <code>***redacted***</code> 即可保留原密钥不泄露。</p>
+          <div id="rm-relays-editor"></div>
+        </div>
+
+        <!-- Subtab: Peers & Budgets -->
+        <div id="rm-sub-peers" class="subpanel">
+          <div class="card-head">
+            <h2>已认证 Edge Peer 标签与远端管理权限</h2>
+            <span class="muted">修改标签白名单、默认标签与中继权限即时热生效，不会断开活跃隧道</span>
+          </div>
+          <div class="table-wrap" style="margin-bottom:16px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>凭据引用 (KeyRef)</th>
+                  <th>EdgeID</th>
+                  <th>允许标签 (allowed_tags)</th>
+                  <th>服务端附加标签 (default_tags)</th>
+                  <th>允许中继目标 (allowed_relay_targets)</th>
+                  <th>强制上下文</th>
+                  <th>允许远端管理</th>
+                </tr>
+              </thead>
+              <tbody id="rm-peers-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="card-head"><h2>服务端带宽预算矩阵与恢复策略</h2></div>
+          <div class="form-grid">
+            <div class="field">
+              <label>带宽计量模式 (metering_mode)</label>
+              <select id="rm-bud-mode" class="select">
+                <option value="per_direction">双向独立计量 (per_direction)</option>
+                <option value="combined_rx_tx">双向合计计量 (combined_rx_tx)</option>
+                <option value="tx_only">仅出方向计量 (tx_only)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>RX 上限 (bps)</label>
+              <input id="rm-bud-rx" type="number" class="input mono">
+            </div>
+            <div class="field">
+              <label>TX 上限 (bps)</label>
+              <input id="rm-bud-tx" type="number" class="input mono">
+            </div>
+            <div class="field">
+              <label>总上限 Combined (bps)</label>
+              <input id="rm-bud-comb" type="number" class="input mono">
+            </div>
+            <div class="field">
+              <label>预留管理带宽 Reserved (bps)</label>
+              <input id="rm-bud-res" type="number" class="input mono">
+            </div>
+            <div class="field">
+              <label>ARQ 最大重传次数 / 截止时间 (ms)</label>
+              <div style="display:flex;gap:6px;">
+                <input id="rm-rec-attempts" type="number" min="0" max="4" class="input mono" placeholder="1">
+                <input id="rm-rec-deadline" type="number" class="input mono" placeholder="150">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subtab: Server Runtime -->
+        <div id="rm-sub-runtime" class="subpanel">
+          <div class="card-head">
+            <h2>服务端活跃连接与设备出口决策</h2>
+            <button id="rm-btn-refresh-runtime" class="btn btn-sm">刷新服务端运行态</button>
+          </div>
+          <div class="table-wrap" style="margin-bottom:14px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>FlowID</th>
+                  <th>设备 (来源 Edge)</th>
+                  <th>标签</th>
+                  <th>源 → 目标 (域名提示)</th>
+                  <th>使用策略</th>
+                  <th>命中规则</th>
+                  <th>实际出口</th>
+                  <th>收 / 发字节</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="rm-flows-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="two-col">
+            <div>
+              <div class="card-head"><h2>服务端 Mihomo 规则命中</h2></div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>策略</th>
+                      <th>规则</th>
+                      <th>目标动作</th>
+                      <th>命中次数</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rm-rules-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div>
+              <div class="card-head"><h2>服务端出站中继状态</h2></div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>目标名</th>
+                      <th>显示名</th>
+                      <th>状态</th>
+                      <th>活跃路径</th>
+                      <th>中继流</th>
+                      <th>失败策略</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rm-relays-status-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subtab: Full Gateway JSON -->
+        <div id="rm-sub-json" class="subpanel">
+          <div class="card-head">
+            <h2>服务端完整 JSON 配置（高级视图）</h2>
+            <div class="btn-group">
+              <button id="rm-btn-sync-to-json" class="btn btn-sm">将表单同步到 JSON</button>
+              <button id="rm-btn-sync-from-json" class="btn btn-sm">从 JSON 刷新表单</button>
+            </div>
+          </div>
+          <p class="muted note">修改完上方可视化表单后，点击“校验变更”或“应用到服务端”会自动汇总提交；如需编辑 Egress/TUN 等底层参数，也可直接在此修改 JSON。</p>
+          <textarea id="rm-json-editor" class="code-editor mono" spellcheck="false"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab: Local Config & Hot Reload -->
+    <section id="tab-config" class="tab-panel">
+      <div class="card" id="edge-quick-card">
+        <div class="card-head">
+          <h2>本机客户端快捷配置 (DNS / SNI / 设备标签 / 默认策略)</h2>
+          <div class="btn-group">
+            <button id="btn-edge-quick-sync" class="btn btn-sm">同步到下方配置</button>
+            <button id="btn-edge-quick-apply" class="btn btn-sm btn-primary">应用本机快捷配置</button>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>默认动作 (policies.default_action)</label>
+            <select id="eq-def-action" class="select">
+              <option value="egress">egress（走聚合隧道出口）</option>
+              <option value="direct">direct（本地 WAN 直出）</option>
+              <option value="block">block（阻断）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>默认出口 ID (default_egress)</label>
+            <input id="eq-def-egress" type="number" class="input mono">
+          </div>
+          <div class="field-check">
+            <input type="checkbox" id="eq-def-failclosed">
+            <label for="eq-def-failclosed">默认出口异常时闭环拒绝 (fail_closed)</label>
+          </div>
+          <div class="field-check">
+            <input type="checkbox" id="eq-dns-enabled">
+            <label for="eq-dns-enabled">启用本机分流 DNS 转发器</label>
+          </div>
+          <div class="field">
+            <label>本机 DNS 监听地址</label>
+            <input id="eq-dns-listen" class="input mono" placeholder="127.0.0.1:5353">
+          </div>
+          <div class="field">
+            <label>本机 DNS 协议</label>
+            <select id="eq-dns-proto" class="select">
+              <option value="both">UDP + TCP (both)</option>
+              <option value="udp">仅 UDP</option>
+              <option value="tcp">仅 TCP</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>直连 DNS 上游 (逗号分隔)</label>
+            <input id="eq-dns-direct" class="input mono" placeholder="udp://223.5.5.5:53">
+          </div>
+          <div class="field">
+            <label>远端出口 DNS 上游 (逗号分隔)</label>
+            <input id="eq-dns-remote" class="input mono" placeholder="udp://100.64.200.1:53">
+          </div>
+          <div class="field">
+            <label>Bootstrap DNS 上游 (逗号分隔)</label>
+            <input id="eq-dns-boot" class="input mono" placeholder="udp://223.5.5.5:53">
+          </div>
+          <div class="field-check">
+            <input type="checkbox" id="eq-sni-enabled">
+            <label for="eq-sni-enabled">启用 TLS / QUIC SNI 分流</label>
+          </div>
+          <div class="field">
+            <label>SNI 模式</label>
+            <select id="eq-sni-mode" class="select">
+              <option value="observe">observe（被动观测）</option>
+              <option value="redirect">redirect（透明代理首包）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>SNI 端口 (逗号分隔)</label>
+            <input id="eq-sni-ports" class="input mono" placeholder="443">
+          </div>
+        </div>
+        <div class="card-head">
+          <h2>本机已登记设备与策略标签</h2>
+          <button id="btn-eq-add-device" class="btn btn-sm">+ 新增设备</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>设备 ID</th>
+                <th>设备名称</th>
+                <th>策略标签 (逗号分隔)</th>
+                <th>MAC 地址</th>
+                <th>静态 IP</th>
+                <th>强制按标签分流</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="eq-devices-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>本机完整运行配置与热更新</h2>
+          <div class="btn-group">
+            <button id="btn-cfg-load" class="btn btn-sm">读取当前配置</button>
+            <button id="btn-cfg-validate" class="btn btn-sm">校验变更影响</button>
+            <button id="btn-cfg-apply" class="btn btn-sm btn-primary">应用热更新</button>
+          </div>
+        </div>
+        <p class="muted note">显示的配置已脱敏（PSK 与 API 令牌以 <code>***redacted***</code> 占位）。热更新规则、设备标签或预算时保持占位符不变即可保留现有密钥；如需轮换凭据，请填入新值或使用 <code>nexoractl reload</code>。</p>
+        <div id="reload-feedback" class="feedback-box hidden"></div>
+        <textarea id="config-editor" class="code-editor mono" spellcheck="false"></textarea>
+      </div>
+    </section>
+
+    <!-- Tab: Events & Netplan -->
+    <section id="tab-events" class="tab-panel">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head"><h2>运行事件时间线</h2></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>级别</th>
+                  <th>分类</th>
+                  <th>内容</th>
+                </tr>
+              </thead>
+              <tbody id="events-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Linux 网络计划预览 (nftables / iproute2)</h2>
+            <button id="btn-netplan-refresh" class="btn btn-sm">刷新</button>
+          </div>
+          <pre id="netplan-preview" class="code-box mono">加载中...</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+  <script src="/remote.js"></script>
+</body>
+</html>

@@ -1,0 +1,724 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+START=92
+STOP=15
+USE_PROCD=1
+
+PROG="/usr/sbin/nexora-edge"
+CTL="/usr/sbin/nexoractl"
+RUN_DIR="/var/run/nexora"
+GEN_CONF="${RUN_DIR}/edge.json"
+LOCK_FILE="${RUN_DIR}/generate.lock"
+DNSMASQ_DROPIN_NAME="95-nexora.conf"
+
+. /usr/share/libubox/jshn.sh
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_uint_or_hex() {
+	case "$1" in
+		0[xX]*)
+			local rest="${1#??}"
+			case "$rest" in
+				''|*[!0-9a-fA-F]*) return 1 ;;
+				*) return 0 ;;
+			esac
+			;;
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_ufloat() {
+	case "$1" in
+		''|*[!0-9.]*|*.*.*) return 1 ;;
+		.) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+safe_uint() {
+	local val="$1" def="$2" stripped
+	if ! is_uint "$val"; then
+		printf '%s' "$def"
+		return
+	fi
+	stripped="$(printf '%s' "$val" | sed 's/^0*//')"
+	[ -n "$stripped" ] || stripped="0"
+	printf '%s' "$stripped"
+}
+
+safe_uint_str() {
+	local val="$1" def="$2" stripped
+	case "$val" in
+		0[xX]*)
+			if is_uint_or_hex "$val"; then
+				printf '%s' "$val"
+			else
+				printf '%s' "$def"
+			fi
+			;;
+		*)
+			if is_uint "$val"; then
+				stripped="$(printf '%s' "$val" | sed 's/^0*//')"
+				[ -n "$stripped" ] || stripped="0"
+				printf '%s' "$stripped"
+			else
+				printf '%s' "$def"
+			fi
+			;;
+	esac
+}
+
+normalize_api_url() {
+	local addr="$1"
+	case "$addr" in
+		:*)
+			printf 'http://127.0.0.1%s' "$addr"
+			;;
+		0.0.0.0:*)
+			printf 'http://127.0.0.1:%s' "${addr#0.0.0.0:}"
+			;;
+		\[::\]:*)
+			printf 'http://[::1]:%s' "${addr#\[::\]:}"
+			;;
+		'')
+			printf 'http://127.0.0.1:9480'
+			;;
+		*)
+			printf 'http://%s' "$addr"
+			;;
+	esac
+}
+
+append_str_list() {
+	[ -n "$1" ] && json_add_string "" "$1"
+}
+
+append_uint_list() {
+	if is_uint "$1"; then
+		local v
+		v="$(safe_uint "$1" 0)"
+		[ "$v" -gt 0 ] && json_add_int "" "$v"
+	fi
+}
+
+emit_wan() {
+	local sec="$1"
+	local enabled id name iface local_addr gw_via gw_via_v6 mark rtable up_bps down_bps bgroup indep cost
+	config_get_bool enabled "$sec" enabled 1
+	config_get id "$sec" id 0
+	config_get name "$sec" name "$sec"
+	config_get iface "$sec" interface ""
+	config_get local_addr "$sec" local_addr ""
+	config_get gw_via "$sec" gateway_via ""
+	config_get gw_via_v6 "$sec" gateway_via_v6 ""
+	config_get mark "$sec" mark "0x101"
+	config_get rtable "$sec" route_table 101
+	config_get up_bps "$sec" uplink_bps "100000000"
+	config_get down_bps "$sec" downlink_bps "100000000"
+	config_get bgroup "$sec" bottleneck_group ""
+	config_get_bool indep "$sec" independent 0
+	config_get cost "$sec" cost 10
+
+	[ -z "$iface" ] && return 0
+	id="$(safe_uint "$id" 0)"
+	rtable="$(safe_uint "$rtable" 101)"
+	cost="$(safe_uint "$cost" 10)"
+	mark="$(safe_uint_str "$mark" "0x101")"
+	up_bps="$(safe_uint_str "$up_bps" "100000000")"
+	down_bps="$(safe_uint_str "$down_bps" "100000000")"
+
+	json_add_object ""
+	json_add_int "id" "$id"
+	json_add_string "name" "$name"
+	json_add_string "interface" "$iface"
+	[ -n "$local_addr" ] && json_add_string "local_addr" "$local_addr"
+	[ -n "$gw_via" ] && json_add_string "gateway_via" "$gw_via"
+	[ -n "$gw_via_v6" ] && json_add_string "gateway_via_v6" "$gw_via_v6"
+	json_add_string "mark" "$mark"
+	json_add_int "route_table" "$rtable"
+	json_add_string "uplink_bps" "$up_bps"
+	json_add_string "downlink_bps" "$down_bps"
+	[ -n "$bgroup" ] && json_add_string "bottleneck_group" "$bgroup"
+	json_add_boolean "independent" "$indep"
+	json_add_int "cost" "$cost"
+	json_add_boolean "enabled" "$enabled"
+	json_close_object
+}
+
+emit_gateway() {
+	local sec="$1"
+	local enabled id name baddr af fallback
+	config_get_bool enabled "$sec" enabled 1
+	config_get id "$sec" id "$sec"
+	config_get name "$sec" name "$sec"
+	config_get baddr "$sec" bootstrap_addr ""
+	config_get af "$sec" addr_family 4
+	config_get_bool fallback "$sec" allow_tcp_fallback 1
+
+	[ -z "$baddr" ] && return 0
+	af="$(safe_uint "$af" 4)"
+	json_add_object ""
+	json_add_string "id" "$id"
+	json_add_string "name" "$name"
+	json_add_string "bootstrap_addr" "$baddr"
+	json_add_array "udp_endpoints"
+	config_list_foreach "$sec" udp_endpoint append_str_list
+	json_close_array
+	json_add_int "addr_family" "$af"
+	json_add_boolean "allow_tcp_fallback" "$fallback"
+	json_add_boolean "enabled" "$enabled"
+	json_close_object
+}
+
+emit_egress() {
+	local sec="$1"
+	local id name epoch gwid tun mtu v4 v6 v6mode up_bps down_bps cost
+	config_get id "$sec" id 1
+	config_get name "$sec" name "$sec"
+	config_get epoch "$sec" epoch 1
+	config_get gwid "$sec" gateway_id ""
+	config_get tun "$sec" tun_name "nexora0"
+	config_get mtu "$sec" tun_mtu 1280
+	config_get v4 "$sec" tun_addr_v4 ""
+	config_get v6 "$sec" tun_addr_v6 ""
+	config_get v6mode "$sec" ipv6_mode "disabled"
+	config_get up_bps "$sec" uplink_bps "180000000"
+	config_get down_bps "$sec" downlink_bps "180000000"
+	config_get cost "$sec" cost 10
+
+	id="$(safe_uint "$id" 1)"
+	epoch="$(safe_uint "$epoch" 1)"
+	mtu="$(safe_uint "$mtu" 1280)"
+	cost="$(safe_uint "$cost" 10)"
+	up_bps="$(safe_uint_str "$up_bps" "180000000")"
+	down_bps="$(safe_uint_str "$down_bps" "180000000")"
+
+	json_add_object ""
+	json_add_int "id" "$id"
+	json_add_string "name" "$name"
+	json_add_int "epoch" "$epoch"
+	json_add_string "gateway_id" "$gwid"
+	json_add_string "tun_name" "$tun"
+	json_add_int "tun_mtu" "$mtu"
+	[ -n "$v4" ] && json_add_string "tun_addr_v4" "$v4"
+	[ -n "$v6" ] && json_add_string "tun_addr_v6" "$v6"
+	json_add_string "ipv6_mode" "$v6mode"
+	json_add_array "ipv6_prefixes"
+	config_list_foreach "$sec" ipv6_prefix append_str_list
+	json_close_array
+	json_add_array "allowed_paths"
+	config_list_foreach "$sec" allowed_path append_uint_list
+	json_close_array
+	json_add_string "uplink_bps" "$up_bps"
+	json_add_string "downlink_bps" "$down_bps"
+	json_add_int "cost" "$cost"
+	json_close_object
+}
+
+_mark_has_item() {
+	[ -n "$1" ] && _HAS_LIST_ITEM=1
+}
+
+emit_egress_dns_upstreams() {
+	local sec="$1"
+	local id
+	config_get id "$sec" id 0
+	id="$(safe_uint "$id" 0)"
+	[ "$id" -gt 0 ] || return 0
+	_HAS_LIST_ITEM=0
+	config_list_foreach "$sec" dns_upstream _mark_has_item
+	[ "$_HAS_LIST_ITEM" -eq 1 ] || return 0
+	json_add_array "$id"
+	config_list_foreach "$sec" dns_upstream append_str_list
+	json_close_array
+}
+
+emit_egress_group() {
+	local sec="$1"
+	local name strategy
+	config_get name "$sec" name "$sec"
+	config_get strategy "$sec" strategy "priority"
+	[ -z "$name" ] && return 0
+
+	json_add_object ""
+	json_add_string "name" "$name"
+	json_add_string "strategy" "$strategy"
+	json_add_array "egress_ids"
+	config_list_foreach "$sec" egress_id append_uint_list
+	json_close_array
+	json_close_object
+}
+
+emit_device() {
+	local sec="$1"
+	local id name req_tag
+	config_get id "$sec" id "$sec"
+	config_get name "$sec" name "$id"
+	config_get_bool req_tag "$sec" require_tag_routing 0
+	[ -z "$id" ] && return 0
+
+	json_add_object ""
+	json_add_string "id" "$id"
+	json_add_string "name" "$name"
+	json_add_array "macs"
+	config_list_foreach "$sec" mac append_str_list
+	json_close_array
+	json_add_array "ips"
+	config_list_foreach "$sec" ip append_str_list
+	json_close_array
+	json_add_array "prefixes"
+	config_list_foreach "$sec" prefix append_str_list
+	json_close_array
+	json_add_array "hostnames"
+	config_list_foreach "$sec" hostname append_str_list
+	json_close_array
+	json_add_array "tags"
+	config_list_foreach "$sec" tag append_str_list
+	json_close_array
+	json_add_boolean "require_tag_routing" "$req_tag"
+	json_close_object
+}
+
+emit_rule() {
+	local sec="$1"
+	local id tier prio proto pmin pmax action egid egrp dwan cls fcls reo
+	config_get id "$sec" id "$sec"
+	config_get tier "$sec" tier 3
+	config_get prio "$sec" priority 100
+	config_get proto "$sec" proto 0
+	config_get pmin "$sec" dst_port_min 0
+	config_get pmax "$sec" dst_port_max 0
+	config_get action "$sec" action "egress"
+	config_get egid "$sec" egress_id 0
+	config_get egrp "$sec" egress_group ""
+	config_get dwan "$sec" direct_wan_id 0
+	config_get cls "$sec" class ""
+	config_get_bool fcls "$sec" fail_closed 0
+	config_get reo "$sec" reorder_budget_ms 0
+
+	tier="$(safe_uint "$tier" 3)"
+	prio="$(safe_uint "$prio" 100)"
+	proto="$(safe_uint "$proto" 0)"
+	pmin="$(safe_uint "$pmin" 0)"
+	pmax="$(safe_uint "$pmax" 0)"
+	egid="$(safe_uint "$egid" 0)"
+	dwan="$(safe_uint "$dwan" 0)"
+	reo="$(safe_uint "$reo" 0)"
+
+	json_add_object ""
+	json_add_string "id" "$id"
+	json_add_int "tier" "$tier"
+	json_add_int "priority" "$prio"
+	json_add_array "src_prefixes"
+	config_list_foreach "$sec" src_prefix append_str_list
+	json_close_array
+	json_add_array "dst_prefixes"
+	config_list_foreach "$sec" dst_prefix append_str_list
+	json_close_array
+	json_add_array "domains"
+	config_list_foreach "$sec" domain append_str_list
+	json_close_array
+	json_add_array "snis"
+	config_list_foreach "$sec" sni append_str_list
+	json_close_array
+	[ "$proto" -gt 0 ] && json_add_int "proto" "$proto"
+	[ "$pmin" -gt 0 ] && json_add_int "dst_port_min" "$pmin"
+	[ "$pmax" -gt 0 ] && json_add_int "dst_port_max" "$pmax"
+	json_add_string "action" "$action"
+	[ "$egid" -gt 0 ] && json_add_int "egress_id" "$egid"
+	[ -n "$egrp" ] && json_add_string "egress_group" "$egrp"
+	[ "$action" = "direct" ] && [ "$dwan" -gt 0 ] && json_add_int "direct_wan_id" "$dwan"
+	[ -n "$cls" ] && json_add_string "class" "$cls"
+	json_add_boolean "fail_closed" "$fcls"
+	[ "$reo" -gt 0 ] && json_add_int "reorder_budget_ms" "$reo"
+	json_close_object
+}
+
+# Resolve active OpenWrt dnsmasq confdirs (/tmp/dnsmasq.<cfg>.d or explicit option confdir) (C-13).
+get_dnsmasq_confdirs() {
+	(
+		local found=0
+		_collect_dir() {
+			local sec="$1" dir
+			config_get dir "$sec" confdir ""
+			[ -n "$dir" ] || dir="/tmp/dnsmasq.${sec}.d"
+			printf '%s\n' "$dir"
+			found=1
+		}
+		if [ -f /etc/config/dhcp ]; then
+			config_load dhcp
+			config_foreach _collect_dir dnsmasq
+		fi
+		[ "$found" -eq 1 ] || printf '%s\n' "/tmp/dnsmasq.d"
+	) | sort -u
+}
+
+sync_dnsmasq_dropin() {
+	local dns_en dns_compat dns_listen dns_host dns_port dir target tmp_conf changed
+	config_load nexora
+	config_get_bool dns_en dns enabled 0
+	config_get_bool dns_compat dns dnsmasq_compat 0
+	config_get dns_listen dns listen_addr "127.0.0.1:5353"
+
+	if [ "$dns_en" -ne 1 ] || [ "$dns_compat" -ne 1 ]; then
+		remove_dnsmasq_dropin
+		return 0
+	fi
+
+	dns_port="${dns_listen##*:}"
+	dns_host="${dns_listen%:*}"
+	# Strip IPv6 brackets for dnsmasq server=<ip>#<port> syntax (C-13).
+	dns_host="${dns_host#\[}"
+	dns_host="${dns_host%\]}"
+	case "$dns_host" in
+		''|'0.0.0.0') dns_host="127.0.0.1" ;;
+		'::') dns_host="::1" ;;
+	esac
+	if ! is_uint "$dns_port" || [ "$dns_port" -lt 1 ] || [ "$dns_port" -gt 65535 ]; then
+		logger -t nexora "invalid dns listen_addr '${dns_listen}'; removing dnsmasq drop-in"
+		remove_dnsmasq_dropin
+		return 0
+	fi
+
+	changed=0
+	for dir in $(get_dnsmasq_confdirs); do
+		mkdir -m 0755 -p "$dir"
+		target="${dir}/${DNSMASQ_DROPIN_NAME}"
+		tmp_conf="${target}.tmp.$$"
+		(
+			umask 022
+			cat > "$tmp_conf" <<EOF
+# Managed by Nexora split-horizon DNS forwarder
+no-resolv
+server=${dns_host}#${dns_port}
+EOF
+		)
+		if [ ! -f "$target" ] || ! cmp -s "$tmp_conf" "$target"; then
+			mv -f "$tmp_conf" "$target"
+			changed=1
+		else
+			rm -f "$tmp_conf"
+		fi
+	done
+	if [ "$changed" -eq 1 ] && [ -x /etc/init.d/dnsmasq ]; then
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+	fi
+}
+
+remove_dnsmasq_dropin() {
+	local dir target removed=0
+	for dir in $(get_dnsmasq_confdirs) /tmp/dnsmasq.d; do
+		target="${dir}/${DNSMASQ_DROPIN_NAME}"
+		if [ -f "$target" ]; then
+			rm -f "$target"
+			removed=1
+		fi
+	done
+	if [ "$removed" -eq 1 ] && [ -x /etc/init.d/dnsmasq ]; then
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+	fi
+}
+
+generate_config_unlocked() {
+	local ver key_ref origin_edge edge_id gw_id handle psk domain listen_addr api_token log_level
+	local linux_net nft_table mark_mask mark_shift base_prio swanix
+	local def_action def_egress def_group def_fcls max_flows max_paths total_cache suspend_ttl mem_warn
+	local rec_att rec_dl rec_dup rec_ratio tmp_file
+	local dns_en dns_listen dns_proto dns_aaaa dns_min_ttl dns_max_ttl dns_compat
+	local sni_en sni_mode sni_listen sni_ttl
+
+	config_load nexora
+	config_get ver main config_version 1
+	config_get key_ref main key_ref "edge-openwrt"
+	config_get origin_edge main origin_edge_id "$key_ref"
+	config_get edge_id main edge_id ""
+	config_get gw_id main gateway_id ""
+	config_get handle main handle ""
+	config_get psk main psk ""
+	config_get domain main network_domain 1
+	config_get listen_addr main listen_addr "127.0.0.1:9480"
+	config_get api_token main api_token ""
+	config_get log_level main log_level "info"
+	config_get_bool linux_net main enable_linux_net 1
+	config_get nft_table main nft_table "nexora"
+	config_get mark_mask main mark_mask "0x00ff0000"
+	config_get mark_shift main mark_shift 16
+	config_get base_prio main route_rule_base_prio 12000
+	config_get_bool swanix main swanix_compat 1
+	config_get def_action main default_action "egress"
+	config_get def_egress main default_egress 1
+	config_get def_group main default_group ""
+	config_get_bool def_fcls main default_fail_closed 0
+	config_get max_flows main max_flows 16384
+	config_get max_paths main max_paths 16
+	config_get total_cache main total_cache_bytes 25165824
+	config_get suspend_ttl main suspend_ttl_sec 60
+	config_get mem_warn main memory_warn_bytes 134217728
+	config_get rec_att main recovery_max_attempts 1
+	config_get rec_dl main recovery_deadline_ms 150
+	config_get_bool rec_dup main allow_realtime_dup 0
+	config_get rec_ratio main max_repair_ratio "0.15"
+
+	config_get_bool dns_en dns enabled 0
+	config_get dns_listen dns listen_addr "127.0.0.1:5353"
+	config_get dns_proto dns protocol "both"
+	config_get_bool dns_aaaa dns filter_aaaa_on_v6_disabled 1
+	config_get dns_min_ttl dns min_ttl_sec 30
+	config_get dns_max_ttl dns max_ttl_sec 3600
+	config_get_bool dns_compat dns dnsmasq_compat 0
+	case "$dns_proto" in
+		both|udp|tcp) ;;
+		*) dns_proto="both" ;;
+	esac
+
+	config_get_bool sni_en sni enabled 0
+	config_get sni_mode sni mode "observe"
+	config_get sni_listen sni listen_addr ":9443"
+	config_get sni_ttl sni cache_ip_ttl_sec 300
+
+	ver="$(safe_uint "$ver" 1)"
+	domain="$(safe_uint "$domain" 1)"
+	mark_mask="$(safe_uint_str "$mark_mask" "0x00ff0000")"
+	mark_shift="$(safe_uint "$mark_shift" 16)"
+	base_prio="$(safe_uint "$base_prio" 12000)"
+	def_egress="$(safe_uint "$def_egress" 0)"
+	max_flows="$(safe_uint "$max_flows" 16384)"
+	max_paths="$(safe_uint "$max_paths" 16)"
+	total_cache="$(safe_uint_str "$total_cache" "25165824")"
+	suspend_ttl="$(safe_uint "$suspend_ttl" 60)"
+	mem_warn="$(safe_uint_str "$mem_warn" "134217728")"
+	rec_att="$(safe_uint "$rec_att" 1)"
+	rec_dl="$(safe_uint "$rec_dl" 150)"
+	dns_min_ttl="$(safe_uint "$dns_min_ttl" 30)"
+	dns_max_ttl="$(safe_uint "$dns_max_ttl" 3600)"
+	sni_ttl="$(safe_uint "$sni_ttl" 300)"
+
+	mkdir -m 0700 -p "$RUN_DIR"
+	json_init
+	json_add_int "version" "$ver"
+	json_add_string "role" "edge"
+
+	json_add_object "identity"
+	json_add_string "key_ref" "$key_ref"
+	json_add_string "edge_id" "$edge_id"
+	json_add_string "gateway_id" "$gw_id"
+	json_add_string "handle" "$handle"
+	json_add_string "psk" "$psk"
+	json_add_int "network_domain" "$domain"
+	json_add_array "allowed_egresses"
+	config_list_foreach main allowed_egress append_uint_list
+	json_close_array
+	json_add_array "allowed_prefixes"
+	config_list_foreach main allowed_prefix append_str_list
+	json_close_array
+	json_close_object
+
+	json_add_array "wans"
+	config_foreach emit_wan wan
+	json_close_array
+
+	json_add_array "gateways"
+	config_foreach emit_gateway gateway
+	json_close_array
+
+	json_add_array "egresses"
+	config_foreach emit_egress egress
+	json_close_array
+
+	json_add_array "egress_groups"
+	config_foreach emit_egress_group egress_group
+	json_close_array
+
+	json_add_array "devices"
+	config_foreach emit_device device
+	json_close_array
+
+	json_add_object "device_observer"
+	json_add_string "origin_edge_id" "$origin_edge"
+	json_add_int "tag_revision" "$ver"
+	json_add_array "lease_files"
+	config_list_foreach main lease_file append_str_list
+	json_close_array
+	json_close_object
+
+	json_add_object "policies"
+	json_add_array "local_prefixes"
+	config_list_foreach main local_prefix append_str_list
+	json_close_array
+	json_add_array "rules"
+	config_foreach emit_rule rule
+	json_close_array
+	json_add_string "default_action" "$def_action"
+	[ "$def_egress" -gt 0 ] && json_add_int "default_egress" "$def_egress"
+	[ -n "$def_group" ] && json_add_string "default_group" "$def_group"
+	json_add_boolean "default_fail_closed" "$def_fcls"
+	json_close_object
+
+	json_add_object "dns"
+	json_add_boolean "enabled" "$dns_en"
+	json_add_string "listen_addr" "$dns_listen"
+	json_add_string "protocol" "$dns_proto"
+	json_add_array "allow_sources"
+	config_list_foreach dns allow_source append_str_list
+	json_close_array
+	json_add_array "direct_upstreams"
+	config_list_foreach dns direct_upstream append_str_list
+	json_close_array
+	json_add_array "remote_upstreams"
+	config_list_foreach dns remote_upstream append_str_list
+	json_close_array
+	json_add_array "bootstrap_upstreams"
+	config_list_foreach dns bootstrap_upstream append_str_list
+	json_close_array
+	json_add_object "egress_upstreams"
+	config_foreach emit_egress_dns_upstreams egress
+	json_close_object
+	json_add_boolean "filter_aaaa_on_v6_disabled" "$dns_aaaa"
+	json_add_int "min_ttl_sec" "$dns_min_ttl"
+	json_add_int "max_ttl_sec" "$dns_max_ttl"
+	json_add_boolean "dnsmasq_compat" "$dns_compat"
+	json_close_object
+
+	json_add_object "sni"
+	json_add_boolean "enabled" "$sni_en"
+	json_add_string "mode" "$sni_mode"
+	json_add_string "listen_addr" "$sni_listen"
+	json_add_array "ports"
+	config_list_foreach sni port append_uint_list
+	json_close_array
+	json_add_int "cache_ip_ttl_sec" "$sni_ttl"
+	json_close_object
+
+	json_add_object "recovery"
+	json_add_int "max_attempts" "$rec_att"
+	json_add_int "deadline_ms" "$rec_dl"
+	json_add_boolean "allow_realtime_dup" "$rec_dup"
+	if is_ufloat "$rec_ratio"; then
+		json_add_double "max_repair_ratio" "$rec_ratio"
+	fi
+	json_close_object
+
+	json_add_object "limits"
+	json_add_int "max_flows" "$max_flows"
+	json_add_int "max_paths" "$max_paths"
+	# Emit 64-bit byte limits as strings so 32-bit OpenWrt jshn never overflows (H-18).
+	json_add_string "total_cache_bytes" "$total_cache"
+	json_add_int "suspend_ttl_sec" "$suspend_ttl"
+	json_add_string "memory_warn_bytes" "$mem_warn"
+	json_close_object
+
+	json_add_object "platform"
+	json_add_boolean "enable_linux_net" "$linux_net"
+	json_add_string "nft_table" "$nft_table"
+	json_add_string "mark_mask" "$mark_mask"
+	json_add_int "mark_shift" "$mark_shift"
+	json_add_int "route_rule_base_prio" "$base_prio"
+	json_add_boolean "swanix_compat" "$swanix"
+	json_close_object
+
+	json_add_object "observability"
+	json_add_string "listen_addr" "$listen_addr"
+	[ -n "$api_token" ] && json_add_string "api_token" "$api_token"
+	json_add_string "log_level" "$log_level"
+	json_close_object
+
+	tmp_file="${GEN_CONF}.tmp.$$"
+	(
+		umask 077
+		json_dump > "$tmp_file"
+	) || {
+		rm -f "$tmp_file"
+		return 1
+	}
+	# Validate generated candidate BEFORE atomically replacing GEN_CONF (C-15).
+	if ! "$PROG" -dry-run -config "$tmp_file" >/dev/null 2>&1; then
+		rm -f "$tmp_file"
+		logger -t nexora "generated config failed dry-run validation; preserving existing ${GEN_CONF}"
+		return 1
+	fi
+	mv -f "$tmp_file" "$GEN_CONF"
+}
+
+generate_config() {
+	mkdir -m 0700 -p "$RUN_DIR"
+	if command -v flock >/dev/null 2>&1; then
+		(
+			flock -w 10 9 || exit 1
+			generate_config_unlocked
+		) 9>"$LOCK_FILE"
+	else
+		generate_config_unlocked
+	fi
+}
+
+start_service() {
+	local enabled
+	config_load nexora
+	config_get_bool enabled main enabled 0
+	if [ "$enabled" -ne 1 ]; then
+		remove_dnsmasq_dropin
+		return 0
+	fi
+
+	generate_config || return 1
+	sync_dnsmasq_dropin
+
+	procd_open_instance
+	procd_set_param command "$PROG" -config "$GEN_CONF"
+	procd_set_param respawn 3600 5 5
+	procd_set_param file "$GEN_CONF"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+stop_service() {
+	remove_dnsmasq_dropin
+}
+
+reload_service() {
+	local enabled listen_addr api_token prev_addr prev_token api_url resp need_sess need_daemon
+	config_load nexora
+	config_get_bool enabled main enabled 0
+	config_get listen_addr main listen_addr "127.0.0.1:9480"
+	config_get api_token main api_token ""
+	if [ "$enabled" -ne 1 ]; then
+		stop
+		return 0
+	fi
+	# Read currently active daemon's listen_addr & api_token BEFORE replacing GEN_CONF
+	# so bearer token rotations authenticate cleanly against the running process (C-15).
+	prev_addr="$listen_addr"
+	prev_token="$api_token"
+	if [ -r "$GEN_CONF" ]; then
+		local cur_a cur_t
+		cur_a="$(jsonfilter -i "$GEN_CONF" -e '@.observability.listen_addr' 2>/dev/null || true)"
+		cur_t="$(jsonfilter -i "$GEN_CONF" -e '@.observability.api_token' 2>/dev/null || true)"
+		[ -n "$cur_a" ] && prev_addr="$cur_a"
+		prev_token="$cur_t"
+	fi
+	generate_config || return 1
+	sync_dnsmasq_dropin
+	api_url="$(normalize_api_url "$prev_addr")"
+	if resp="$(NEXORA_API_TOKEN="$prev_token" "$CTL" -api "$api_url" reload "$GEN_CONF" 2>/dev/null)"; then
+		need_sess="$(printf '%s' "$resp" | jsonfilter -e '@.diff.requires_session_restart' 2>/dev/null || echo false)"
+		need_daemon="$(printf '%s' "$resp" | jsonfilter -e '@.diff.requires_daemon_restart' 2>/dev/null || echo false)"
+		if [ "$need_sess" = "true" ] || [ "$need_daemon" = "true" ]; then
+			restart
+		fi
+		return 0
+	fi
+	restart
+}
+
+service_triggers() {
+	procd_add_reload_trigger "nexora" "network"
+}

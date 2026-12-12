@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-binaries:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Validate release tag
+        id: meta
+        shell: bash
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RAW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: ${RAW_TAG}" >&2
+            exit 1
+          fi
+          echo "version=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+      - name: Package release tarballs
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse --short=12 HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X github.com/nexora-net/nexora/internal/version.Version=${VERSION} -X github.com/nexora-net/nexora/internal/version.Commit=${COMMIT} -X github.com/nexora-net/nexora/internal/version.BuildDate=${DATE}"
+          STAGE="${RUNNER_TEMP}/nexora-release"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/assets"
+
+          for target in \
+            linux/amd64/ \
+            linux/arm64/ \
+            linux/arm/GOARM=7 \
+            linux/mipsle/GOMIPS=softfloat \
+            linux/mips/GOMIPS=softfloat \
+            linux/riscv64/ \
+            linux/386/; do
+            IFS=/ read -r GOOS GOARCH EXTRA <<< "$target"
+            PKG="nexora-${VERSION}-${GOOS}-${GOARCH}"
+            DIR="${STAGE}/${PKG}"
+            mkdir -p "$DIR/deploy"
+            env CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" ${EXTRA:+$EXTRA} \
+              go build -trimpath -ldflags "$LDFLAGS" -o "${DIR}/nexora-edge" ./cmd/nexora-edge
+            env CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" ${EXTRA:+$EXTRA} \
+              go build -trimpath -ldflags "$LDFLAGS" -o "${DIR}/nexora-gateway" ./cmd/nexora-gateway
+            env CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" ${EXTRA:+$EXTRA} \
+              go build -trimpath -ldflags "$LDFLAGS" -o "${DIR}/nexoractl" ./cmd/nexoractl
+            cp LICENSE NOTICE README.md README.zh-CN.md docs/PROTOCOL.md "$DIR/"
+            cp -r deploy/* "$DIR/deploy/"
+            tar -C "$STAGE" -czf "${STAGE}/assets/${PKG}.tar.gz" "$PKG"
+          done
+
+          (cd "${STAGE}/assets" && sha256sum *.tar.gz > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-binaries
+          path: ${{ runner.temp }}/nexora-release/assets/*
+          if-no-files-found: error
+
+  publish:
+    needs: [build-binaries]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-binaries
+          path: ${{ runner.temp }}/release-assets
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build-binaries.outputs.version }}
+          ASSETS_DIR: ${{ runner.temp }}/release-assets
+        run: |
+          set -euo pipefail
+          PRERELEASE_FLAG=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+          ERR_FILE="$(mktemp)"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>"$ERR_FILE"; then
+            rm -f "$ERR_FILE"
+            gh release upload "$RELEASE_TAG" "${ASSETS_DIR}"/* --clobber
+          elif grep -qi "release not found" "$ERR_FILE"; then
+            rm -f "$ERR_FILE"
+            gh release create "$RELEASE_TAG" "${ASSETS_DIR}"/* --title "$RELEASE_TAG" --generate-notes "${PRERELEASE_FLAG[@]}"
+          else
+            cat "$ERR_FILE" >&2
+            rm -f "$ERR_FILE"
+            exit 1
+          fi

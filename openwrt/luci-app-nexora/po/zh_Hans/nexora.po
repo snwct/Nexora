@@ -1,0 +1,1144 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "Nexora"
+msgstr "Nexora 多路聚合"
+
+msgid "Overview"
+msgstr "运行总览"
+
+msgid "Interfaces & Gateways"
+msgstr "接口与网关"
+
+msgid "Policy & Flows"
+msgstr "出口策略与流表"
+
+msgid "Events & Diagnostics"
+msgstr "事件与诊断"
+
+msgid "Unavailable: "
+msgstr "不可用："
+
+msgid "offline"
+msgstr "离线"
+
+msgid "No recorded events."
+msgstr "暂无事件记录。"
+
+msgid "Netplan unavailable"
+msgstr "网络计划不可用"
+
+msgid "Diagnostics export failed: "
+msgstr "诊断包导出失败："
+
+msgid "unavailable"
+msgstr "不可用"
+
+msgid "Export Redacted Diagnostics JSON"
+msgstr "导出脱敏诊断包 (JSON)"
+
+msgid "Operational Timeline"
+msgstr "运行事件时间线"
+
+msgid "Time"
+msgstr "时间"
+
+msgid "Severity"
+msgstr "级别"
+
+msgid "Category"
+msgstr "分类"
+
+msgid "Message"
+msgstr "内容"
+
+msgid "Linux Netplan Preview (nftables / iproute2)"
+msgstr "Linux 网络计划预览（nftables / iproute2）"
+
+msgid "Waiting for samples..."
+msgstr "等待采样数据..."
+
+msgid "unreachable"
+msgstr "无法连接"
+
+msgid "Nexora daemon is not running or unreachable: "
+msgstr "Nexora 进程未运行或无法连接："
+
+msgid "Daemon offline."
+msgstr "服务离线。"
+
+msgid "Effective Down / Up"
+msgstr "有效交付速率（下 / 上）"
+
+msgid "Wire: "
+msgstr "外层线速："
+
+msgid "Active Paths / Sessions"
+msgstr "活跃路径 / 会话"
+
+msgid "Carrier: includes TCP fallback"
+msgstr "承载：含 TCP 降级通道"
+
+msgid "Carrier: native UDP"
+msgstr "承载：原生 UDP"
+
+msgid "Active Flows"
+msgstr "活跃流数量"
+
+msgid "Reorder avg: "
+msgstr "重排均时延："
+
+msgid "Repair / Drops"
+msgstr "补发 / 丢弃"
+
+msgid "Reasm: "
+msgstr "重组丢弃："
+
+msgid "Queue: "
+msgstr "队列丢弃："
+
+msgid "Memory"
+msgstr "内存占用"
+
+msgid "Warn limit: "
+msgstr "告警阈值："
+
+msgid "Split DNS / SNI"
+msgstr "DNS 分流 / SNI"
+
+msgid "DNS off"
+msgstr "DNS 关闭"
+
+msgid "SNI off"
+msgstr "SNI 关闭"
+
+msgid "Direct: "
+msgstr "直连："
+
+msgid "Egress: "
+msgstr "出口："
+
+msgid "No active paths."
+msgstr "暂无活跃路径。"
+
+msgid "Path drain failed: "
+msgstr "路径排空失败："
+
+msgid "Path draining requested: P"
+msgstr "已请求排空路径：P"
+
+msgid "Drain"
+msgstr "排空"
+
+msgid "No active sessions."
+msgstr "暂无活跃会话。"
+
+msgid "Key rotation failed: "
+msgstr "密钥轮换失败："
+
+msgid "UDP key update initiated."
+msgstr "已发起 UDP 密钥轮换。"
+
+msgid "Rotate Session Keys"
+msgstr "轮换会话密钥"
+
+msgid "Nexora Multi-Path Aggregation"
+msgstr "Nexora 多路传输聚合"
+
+msgid "Throughput Trend (120s) — Down / Up / Wire / Repair"
+msgstr "吞吐趋势（120 秒）— 下行 / 上行 / 外层 / 补发"
+
+msgid "Per-Path SRTT (ms)"
+msgstr "单路径 SRTT (ms)"
+
+msgid "Path Weight & Congestion Window"
+msgstr "路径分担比例与拥塞窗口"
+
+msgid "Active Paths"
+msgstr "活跃路径列表"
+
+msgid "Path"
+msgstr "路径"
+
+msgid "WAN"
+msgstr "WAN 接口"
+
+msgid "State"
+msgstr "状态"
+
+msgid "Carrier"
+msgstr "承载类型"
+
+msgid "Outer MTU"
+msgstr "外层 MTU"
+
+msgid "SRTT / Var"
+msgstr "SRTT / 抖动"
+
+msgid "Loss"
+msgstr "丢包率"
+
+msgid "In-Flight / Cwnd"
+msgstr "在途 / 窗口"
+
+msgid "Pacing"
+msgstr "发包速率"
+
+msgid "Action"
+msgstr "动作"
+
+msgid "Sessions"
+msgstr "会话状态"
+
+msgid "Session Tag"
+msgstr "会话标签"
+
+msgid "Epoch"
+msgstr "世代"
+
+msgid "Key Epoch"
+msgstr "密钥世代"
+
+msgid "Key Ref"
+msgstr "凭据标识"
+
+msgid "Flows"
+msgstr "活跃流"
+
+msgid "Egress Routing Rules & Active Flows"
+msgstr "出口分流规则与活跃流表"
+
+msgid "New connections are evaluated in priority order and pinned to one Egress for their lifetime. Rule reloads affect new connections only."
+msgstr "新连接按优先级顺序匹配并在生命周期内固定到单个出口，策略重载仅影响新连接。"
+
+msgid "Default Policy"
+msgstr "默认策略"
+
+msgid "Default Action"
+msgstr "默认动作"
+
+msgid "Aggregate via Egress"
+msgstr "经聚合出口转发"
+
+msgid "Local Direct"
+msgstr "本地直连"
+
+msgid "Block"
+msgstr "阻断"
+
+msgid "Default Egress ID"
+msgstr "默认出口 ID"
+
+msgid "Default Egress Group"
+msgstr "默认出口组"
+
+msgid "Fail-Closed when Default Egress Unhealthy"
+msgstr "默认出口异常时阻断放行（Fail-Closed）"
+
+msgid "Custom Policy Rules"
+msgstr "自定义分流规则"
+
+msgid "Rule ID"
+msgstr "规则 ID"
+
+msgid "Priority Tier"
+msgstr "优先级层级"
+
+msgid "2: Block"
+msgstr "2：阻断规则"
+
+msgid "3: Device / CIDR"
+msgstr "3：设备 / 网段"
+
+msgid "4: Domain"
+msgstr "4：域名 / SNI"
+
+msgid "5: Proto / Port"
+msgstr "5：协议 / 端口"
+
+msgid "Order"
+msgstr "同层序号"
+
+msgid "Source Prefixes"
+msgstr "源网段前缀"
+
+msgid "Destination Prefixes"
+msgstr "目标网段前缀"
+
+msgid "Destination Domains"
+msgstr "目标域名后缀"
+
+msgid "TLS / QUIC SNI Hostnames"
+msgstr "TLS / QUIC SNI 主机名"
+
+msgid "IP Protocol (6=TCP, 17=UDP)"
+msgstr "IP 协议号（6=TCP, 17=UDP）"
+
+msgid "Dest Port Min"
+msgstr "目标起始端口"
+
+msgid "Dest Port Max"
+msgstr "目标结束端口"
+
+msgid "Egress"
+msgstr "聚合出口"
+
+msgid "Direct"
+msgstr "本地直连"
+
+msgid "Egress ID"
+msgstr "出口 ID"
+
+msgid "Egress Group"
+msgstr "出口组"
+
+msgid "Direct WAN ID (optional, action=direct)"
+msgstr "指定直连 WAN ID（可选，仅直连动作）"
+
+msgid "Traffic Class"
+msgstr "业务分级"
+
+msgid "Auto"
+msgstr "自动"
+
+msgid "Reorder Budget Override (ms)"
+msgstr "重排等待上限覆盖 (ms)"
+
+msgid "Fail-Closed"
+msgstr "异常阻断"
+
+msgid "No active flows."
+msgstr "暂无活跃流。"
+
+msgid "No custom rules loaded."
+msgstr "未加载自定义规则。"
+
+msgid "Policy Rule Hit Counters"
+msgstr "规则命中统计"
+
+msgid "Tier"
+msgstr "层级"
+
+msgid "Target Egress / Group / WAN"
+msgstr "目标出口 / 出口组 / WAN"
+
+msgid "Domains / SNI"
+msgstr "域名 / SNI"
+
+msgid "Class"
+msgstr "分级"
+
+msgid "Hits"
+msgstr "命中次数"
+
+msgid "Active Flows & RouteBinding Explanation"
+msgstr "活跃流与路由绑定说明"
+
+msgid "Flow"
+msgstr "流 ID"
+
+msgid "Device / Tags"
+msgstr "设备 / 标签"
+
+msgid "Source -> Dest"
+msgstr "源 → 目标"
+
+msgid "Actual Exit"
+msgstr "实际出口"
+
+msgid "Policy / Rule"
+msgstr "使用策略 / 规则"
+
+msgid "Rx / Tx Bytes"
+msgstr "收 / 发字节"
+
+msgid "Nexora Interfaces & Gateways"
+msgstr "Nexora 接口与网关配置"
+
+msgid "Configure Edge credentials, physical WAN path budgets, remote Gateways, and Egress TUN domains. All rate fields are explicit bits per second (bps)."
+msgstr "配置边缘凭据、物理 WAN 带宽上限、远端网关与出口 TUN 域。所有速率字段单位均为 bps。"
+
+msgid "Global & Identity"
+msgstr "全局与身份凭据"
+
+msgid "Enable Nexora"
+msgstr "启用 Nexora"
+
+msgid "Credential Label (non-secret)"
+msgstr "凭据标签（非机密）"
+
+msgid "Edge ID (32 hex chars)"
+msgstr "边缘 ID（32 位十六进制）"
+
+msgid "Gateway ID (32 hex chars)"
+msgstr "网关 ID（32 位十六进制）"
+
+msgid "Peer Handle (16 hex chars)"
+msgstr "对端句柄（16 位十六进制）"
+
+msgid "Pre-Shared Key (32 hex chars)"
+msgstr "预共享密钥 PSK（32 位十六进制）"
+
+msgid "Generate Credentials"
+msgstr "生成凭据"
+
+msgid "Generate New Key Material"
+msgstr "生成新密钥对"
+
+msgid "Credential generation failed: "
+msgstr "凭据生成失败："
+
+msgid "unknown error"
+msgstr "未知错误"
+
+msgid "Generated Credential Pair"
+msgstr "已生成凭据对"
+
+msgid "Copy these values into both Edge and Gateway configuration:"
+msgstr "请将以下参数分别填入 Edge 与 Gateway 配置："
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Network Domain ID"
+msgstr "网络域 ID"
+
+msgid "Authorized Egress IDs"
+msgstr "已授权出口 ID"
+
+msgid "Authorized LAN Source Prefixes"
+msgstr "允许的 LAN 源网段"
+
+msgid "Local Direct Bypass Prefixes"
+msgstr "本地直连绕过网段"
+
+msgid "Manage Linux TUN / nftables / Policy Routes"
+msgstr "自动管理 Linux TUN / nftables / 策略路由"
+
+msgid "Isolated nftables Table Name"
+msgstr "独立 nftables 表名"
+
+msgid "Firewall Mark Mask (Swanix-safe)"
+msgstr "防火墙标记掩码（兼容 Swanix）"
+
+msgid "Firewall Mark Bit Shift"
+msgstr "防火墙标记位偏移"
+
+msgid "Policy Route Base Priority"
+msgstr "策略路由起始优先级"
+
+msgid "Swanix Mark Compatibility"
+msgstr "启用 Swanix 标记隔离兼容"
+
+msgid "Local Management API Address"
+msgstr "本地管理 API 监听地址"
+
+msgid "Management API Bearer Token (optional)"
+msgstr "管理 API 访问令牌（可选）"
+
+msgid "Max Active Flows"
+msgstr "最大活跃流数"
+
+msgid "Max Active Paths"
+msgstr "最大活跃路径数"
+
+msgid "Session Suspend TTL (sec)"
+msgstr "会话挂起保留时间（秒）"
+
+msgid "Finite ARQ Max Attempts"
+msgstr "有限 ARQ 最大补发次数"
+
+msgid "ARQ Deadline (ms)"
+msgstr "ARQ 补发截止时间 (ms)"
+
+msgid "Max Repair Overhead Ratio (0..1)"
+msgstr "最大补发开销占比 (0..1)"
+
+msgid "Allow Realtime Packet Duplication"
+msgstr "允许实时流低比例双发"
+
+msgid "Physical WAN Paths"
+msgstr "物理 WAN 路径"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "WAN ID"
+msgstr "WAN ID"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Linux Interface"
+msgstr "Linux 网络设备"
+
+msgid "Local Source IP"
+msgstr "本地源 IP"
+
+msgid "Next-Hop Gateway (IPv4/v6)"
+msgstr "下一跳网关（IPv4/v6）"
+
+msgid "Next-Hop IPv6 Gateway (dual-stack)"
+msgstr "下一跳 IPv6 网关（双栈）"
+
+msgid "SO_MARK"
+msgstr "套接字标记 (SO_MARK)"
+
+msgid "Route Table"
+msgstr "路由表号"
+
+msgid "Uplink Budget (bps)"
+msgstr "上行带宽预算 (bps)"
+
+msgid "Downlink Budget (bps)"
+msgstr "下行带宽预算 (bps)"
+
+msgid "Shared Bottleneck Group"
+msgstr "共享瓶颈组"
+
+msgid "Independent Upstream"
+msgstr "独立上游线路"
+
+msgid "Path Cost"
+msgstr "路径成本"
+
+msgid "Remote Gateways"
+msgstr "远端聚合网关"
+
+msgid "Gateway Key"
+msgstr "网关标识"
+
+msgid "Display Name"
+msgstr "显示名称"
+
+msgid "Bootstrap TCP Address (host:port)"
+msgstr "引导握手 TCP 地址 (host:port)"
+
+msgid "UDP Data Endpoints (ip:port)"
+msgstr "UDP 数据面端点 (ip:port)"
+
+msgid "Outer Address Family"
+msgstr "外层地址族"
+
+msgid "Allow Explicit TCP Degraded Carrier"
+msgstr "允许显式 TCP 降级承载"
+
+msgid "Egress Domains"
+msgstr "出口 TUN 域"
+
+msgid "Egress Epoch"
+msgstr "出口世代"
+
+msgid "Owner Gateway"
+msgstr "所属网关"
+
+msgid "TUN Device"
+msgstr "TUN 设备名"
+
+msgid "TUN MTU (>=1280)"
+msgstr "TUN MTU（>=1280）"
+
+msgid "TUN IPv4 CIDR"
+msgstr "TUN IPv4 地址段"
+
+msgid "TUN IPv6 CIDR"
+msgstr "TUN IPv6 地址段"
+
+msgid "IPv6 Mode"
+msgstr "IPv6 处理模式"
+
+msgid "Disabled"
+msgstr "禁用"
+
+msgid "Routed Prefix"
+msgstr "路由前缀直出"
+
+msgid "NAT66"
+msgstr "NAT66 伪装"
+
+msgid "Delegated IPv6 Prefixes"
+msgstr "委派 IPv6 源前缀"
+
+msgid "Allowed Path IDs (optional)"
+msgstr "允许使用的路径 ID（可选）"
+
+msgid "Per-Egress DNS Upstreams (optional)"
+msgstr "按出口独立 DNS 上游（可选）"
+
+msgid "Uplink Cap (bps)"
+msgstr "出口上行上限 (bps)"
+
+msgid "Downlink Cap (bps)"
+msgstr "出口下行上限 (bps)"
+
+msgid "Egress Cost"
+msgstr "出口成本"
+
+msgid "Egress Groups"
+msgstr "出口组"
+
+msgid "Group Name"
+msgstr "出口组名称"
+
+msgid "Selection Strategy"
+msgstr "选择策略"
+
+msgid "Priority Order"
+msgstr "按优先级顺序"
+
+msgid "Least Active Flows"
+msgstr "最少活跃流优先"
+
+msgid "Lowest Cost"
+msgstr "最低成本优先"
+
+msgid "Member Egress IDs"
+msgstr "成员出口 ID"
+
+msgid "Split-Horizon DNS Forwarder"
+msgstr "分流 DNS 转发器"
+
+msgid "Enable Split-Horizon DNS Forwarder"
+msgstr "启用内置分流 DNS"
+
+msgid "DNS Listen Address (host:port)"
+msgstr "DNS 监听地址 (host:port)"
+
+msgid "DNS Listen Protocol"
+msgstr "DNS 监听协议"
+
+msgid "UDP + TCP"
+msgstr "UDP + TCP"
+
+msgid "UDP only"
+msgstr "仅 UDP"
+
+msgid "TCP only"
+msgstr "仅 TCP"
+
+msgid "Allowed DNS Client CIDRs (optional)"
+msgstr "允许访问的 DNS 客户端网段（可选）"
+
+msgid "Direct / Local DNS Upstreams (udp:// or tcp://)"
+msgstr "本地直连 DNS 上游 (udp:// 或 tcp://)"
+
+msgid "Remote Egress DNS Upstreams (udp:// or tcp://)"
+msgstr "远端出口 DNS 上游 (udp:// 或 tcp://)"
+
+msgid "Bootstrap DNS Upstreams (Gateway hostname resolution)"
+msgstr "引导 DNS 上游（解析网关域名）"
+
+msgid "Filter AAAA when Egress IPv6 Disabled"
+msgstr "出口禁用 IPv6 时过滤 AAAA 记录"
+
+msgid "Min Dynamic Set TTL (sec)"
+msgstr "动态集合最小 TTL（秒）"
+
+msgid "Max Dynamic Set TTL (sec)"
+msgstr "动态集合最大 TTL（秒）"
+
+msgid "Auto-configure OpenWrt dnsmasq Upstream Forwarding"
+msgstr "自动配置 OpenWrt dnsmasq 上游转发"
+
+msgid "TLS / QUIC SNI Routing"
+msgstr "TLS / QUIC SNI 分流"
+
+msgid "Enable SNI Routing"
+msgstr "启用 SNI 分流"
+
+msgid "SNI Inspection Mode"
+msgstr "SNI 检测模式"
+
+msgid "Observe (passive TUN TLS/QUIC SNI -> nft dynamic set)"
+msgstr "被动观测（从 TUN 识别 TLS/QUIC SNI 并写入 nft 动态集合）"
+
+msgid "Redirect (transparent TCP REDIRECT for first-connection SNI + passive QUIC)"
+msgstr "透明重定向（TCP REDIRECT 首包 SNI 精准分流 + 被动 QUIC 观测）"
+
+msgid "Transparent SNI Listener (Redirect mode)"
+msgstr "透明 SNI 监听地址（重定向模式）"
+
+msgid "Redirected TLS Ports"
+msgstr "重定向的 TLS 端口"
+
+msgid "Observed SNI IP Cache TTL (sec)"
+msgstr "SNI 识别 IP 缓存 TTL（秒）"
+
+msgid "Device Directory & Tags"
+msgstr "设备目录与标签"
+
+msgid "Device ID"
+msgstr "设备 ID"
+
+msgid "Device Name"
+msgstr "设备名称"
+
+msgid "Policy Tags"
+msgstr "策略标签"
+
+msgid "Bound MAC Addresses"
+msgstr "绑定 MAC 地址"
+
+msgid "Static IP Addresses"
+msgstr "静态 IP 地址"
+
+msgid "Device Subnets (CIDR)"
+msgstr "设备网段 (CIDR)"
+
+msgid "DHCP Hostnames"
+msgstr "DHCP 主机名"
+
+msgid "Require Tag Context on Gateway"
+msgstr "服务端强制要求携带标签上下文"
+
+msgid "Discovered Devices & Policy Tags"
+msgstr "已识别设备与策略标签"
+
+msgid "Origin Edge"
+msgstr "来源 Edge"
+
+msgid "Device"
+msgstr "设备"
+
+msgid "Observed IP / MAC"
+msgstr "观测 IP / MAC"
+
+msgid "No devices discovered yet."
+msgstr "暂未发现活跃设备。"
+
+msgid "Close Flows"
+msgstr "切断旧连接"
+
+msgid "Close flow failed: "
+msgstr "关闭连接失败："
+
+msgid "Flow closed: #"
+msgstr "已关闭连接：#"
+
+msgid "Closed active flows for device: "
+msgstr "已切断设备旧连接："
+
+msgid "; applying saves them inline and reloads live."
+msgstr "；应用后将保存为内联规则并立即热生效。"
+
+msgid "Active Paths: "
+msgstr "活跃路径: "
+
+msgid "Add Binding"
+msgstr "新增绑定"
+
+msgid "Add Next-Hop Relay"
+msgstr "新增下一跳中继"
+
+msgid "Advanced: Full Server JSON Configuration"
+msgstr "高级：服务端完整 JSON 配置"
+
+msgid "Allow Remote Mgmt"
+msgstr "允许远端管理"
+
+msgid "Allowed Forwarded Source CIDRs (comma-separated)"
+msgstr "允许转发的源网段 CIDR（逗号分隔）"
+
+msgid "Allowed Relays"
+msgstr "允许中继目标"
+
+msgid "Allowed Tags"
+msgstr "允许标签"
+
+msgid "Any Tags"
+msgstr "任一标签"
+
+msgid "Applied to server (v"
+msgstr "已应用到服务端 (v"
+
+msgid "Apply & Save to Server"
+msgstr "应用并保存到服务端"
+
+msgid "Apply to server failed: "
+msgstr "应用到服务端失败: "
+
+msgid "Binding ID"
+msgstr "绑定 ID"
+
+msgid "Closed server flow #"
+msgstr "已关闭服务端连接 #"
+
+msgid "Combined RX + TX"
+msgstr "双向合计计量 (RX + TX)"
+
+msgid "Combined RX+TX Cap (bps)"
+msgstr "双向总上限 (bps)"
+
+msgid "Config: v"
+msgstr "配置版本: v"
+
+msgid "Connected"
+msgstr "已连接"
+
+msgid "DNS Upstreams (one per line, udp:// or tcp://)"
+msgstr "上游 DNS 服务器（每行一个，udp:// 或 tcp://）"
+
+msgid "Default Direct Exit Label"
+msgstr "默认直出展示名称"
+
+msgid "Default Tags"
+msgstr "服务端附加标签"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Device Tag to Sub-Rule Policy Bindings"
+msgstr "设备标签 → 子规则策略绑定"
+
+msgid "Direct (exit from this server)"
+msgstr "直出（从当前服务端公网出口出网）"
+
+msgid "Edge ID"
+msgstr "Edge ID"
+
+msgid "Edit native Mihomo rules, sub-rules, and rule-providers directly. Validated and hot-reloaded on the server without restart."
+msgstr "直接编辑原生 Mihomo rules、sub-rules 与 rule-providers，服务端自动校验并热生效，无需重启。"
+
+msgid "Enable Relay"
+msgstr "启用此中继"
+
+msgid "Enable Server DNS"
+msgstr "启用服务端 DNS"
+
+msgid "Enable Server Mihomo Policy Engine"
+msgstr "启用服务端 Mihomo 标签分流策略引擎"
+
+msgid "Exclude Tags"
+msgstr "排除标签"
+
+msgid "Explicitly allow direct exit"
+msgstr "显式允许回退当前节点直出"
+
+msgid "Extra Allowed Source CIDRs (one per line, optional)"
+msgstr "额外允许来源网段 CIDR（每行一个，可选）"
+
+msgid "Extra DHCP Lease Files (optional)"
+msgstr "额外 DHCP 租约文件路径（可选）"
+
+msgid "Failed to discover remote Gateways: "
+msgstr "获取远程服务端列表失败: "
+
+msgid "Failed to load server config: "
+msgstr "拉取服务端配置失败: "
+
+msgid "Failure Policy"
+msgstr "失败策略"
+
+msgid "Failure Policy (on_failure)"
+msgstr "中继不可用时失败策略 (on_failure)"
+
+msgid "Fallback Relay Target"
+msgstr "备选中继目标"
+
+msgid "Fallback to backup relay"
+msgstr "切换至备选中继"
+
+msgid "Gateway"
+msgstr "主服务端"
+
+msgid "Gateway Metering Mode"
+msgstr "服务端带宽计量模式"
+
+msgid "GeoIP MMDB Path (optional)"
+msgstr "GeoIP MMDB 路径（可选）"
+
+msgid "GeoIP.dat Path (optional)"
+msgstr "GeoIP.dat 路径（可选）"
+
+msgid "GeoSite.dat Path (optional)"
+msgstr "GeoSite.dat 路径（可选）"
+
+msgid "Human-readable label shown for DIRECT traffic exiting this server (e.g. Main Server Direct)."
+msgstr "用于界面清晰标识从本服务端直出的流量（例如“主节点直出”）。"
+
+msgid "Insert Sample Template"
+msgstr "填入双节点分流示例"
+
+msgid "Invalid configuration: "
+msgstr "配置格式有误: "
+
+msgid "JSON parse error: "
+msgstr "JSON 解析失败: "
+
+msgid "Keep Reject so explicit policy targets never silently leak to DIRECT."
+msgstr "建议保持拒绝，避免已命中策略的目标在异常时静默泄漏直出。"
+
+msgid "Live Server Flows, Rule Hits & Relays"
+msgstr "服务端实时连接、规则命中与中继状态"
+
+msgid "Load Forms from JSON"
+msgstr "从 JSON 刷新表单"
+
+msgid "Load server config first"
+msgstr "请先拉取服务端配置"
+
+msgid "Loaded active rules from server file "
+msgstr "已自动读取服务端外部规则文件 "
+
+msgid "Loaded server configuration v"
+msgstr "已拉取服务端配置 v"
+
+msgid "Manage connected Gateways (and authorized next-hop relays) directly from Edge over the encrypted Nexora tunnel: edit server Mihomo routing rules, tag-to-sub-rule bindings, server DNS, next-hop relays, peer permissions, and bandwidth budgets."
+msgstr "通过已认证加密的 Nexora 隧道直接从 Edge 侧管理服务端（及授权的下一跳中继）：配置服务端 Mihomo 路由规则、标签绑定、服务端 DNS、下一跳中继、Peer 权限与带宽预算。"
+
+msgid "Matched Rule"
+msgstr "命中规则"
+
+msgid "Max Cache TTL (sec)"
+msgstr "最大缓存 TTL（秒）"
+
+msgid "Memory only"
+msgstr "仅内存热更新"
+
+msgid "Mihomo Rules YAML (rules / sub-rules / rule-providers)"
+msgstr "Mihomo 规则 YAML（rules / sub-rules / rule-providers）"
+
+msgid "Min Cache TTL (sec)"
+msgstr "最小缓存 TTL（秒）"
+
+msgid "Next-Hop"
+msgstr "下一跳"
+
+msgid "Next-Hop Bootstrap TCP (host:port)"
+msgstr "下一跳引导 TCP 地址 (host:port)"
+
+msgid "Next-Hop Relay #"
+msgstr "下一跳中继 #"
+
+msgid "Next-Hop UDP Endpoints (comma-separated)"
+msgstr "下一跳 UDP 端点（逗号分隔）"
+
+msgid "No Mihomo rules loaded on server."
+msgstr "服务端暂未加载 Mihomo 规则。"
+
+msgid "No active server flows."
+msgstr "服务端当前无活跃连接。"
+
+msgid "No outbound next-hop relays configured on this server."
+msgstr "当前服务端未配置出站下一跳中继。"
+
+msgid "No outbound next-hop relays configured."
+msgstr "未配置出站下一跳中继。"
+
+msgid "No peers configured."
+msgstr "未配置 Peer 凭据。"
+
+msgid "No remote Gateway available"
+msgstr "暂无可用远程服务端"
+
+msgid "No remote Gateway configured or reachable yet. Configure Edge connection parameters in Interfaces & Gateways first."
+msgstr "尚未配置或连上远程服务端，请先在“接口与网关”中完成连接参数配置。"
+
+msgid "No tag bindings configured (all devices use default rules)."
+msgstr "未配置标签绑定（全部设备将走默认 rules）。"
+
+msgid "Node: "
+msgstr "节点: "
+
+msgid "Offline"
+msgstr "离线"
+
+msgid "Online"
+msgstr "在线"
+
+msgid "Origin Edge ID for Device Tags (optional)"
+msgstr "设备标签来源 Edge 标识（可选）"
+
+msgid "Origin Edges"
+msgstr "来源 Edge"
+
+msgid "Peer KeyRef"
+msgstr "凭据引用"
+
+msgid "Per Direction (RX & TX independent)"
+msgstr "双向独立计量"
+
+msgid "Permission: "
+msgstr "权限: "
+
+msgid "Persist to Server Disk"
+msgstr "持久化写入服务端磁盘"
+
+msgid "Persistent"
+msgstr "自动持久化"
+
+msgid "Policy"
+msgstr "使用策略"
+
+msgid "Policy Sub-Rule"
+msgstr "目标子规则集"
+
+msgid "Priority"
+msgstr "优先级"
+
+msgid "RX Cap (bps)"
+msgstr "入方向上限 RX (bps)"
+
+msgid "Refresh List"
+msgstr "刷新节点列表"
+
+msgid "Refresh Runtime"
+msgstr "刷新服务端运行态"
+
+msgid "Reject (fail-closed)"
+msgstr "拒绝（闭环防泄漏）"
+
+msgid "Relay Credential Label (key_ref)"
+msgstr "中继凭据标签 (key_ref)"
+
+msgid "Relay Edge ID (32 hex)"
+msgstr "中继 Edge ID (32位十六进制)"
+
+msgid "Relay Gateway ID (32 hex)"
+msgstr "中继 Gateway ID (32位十六进制)"
+
+msgid "Relay Handle (16 hex)"
+msgstr "中继 Handle (16位十六进制)"
+
+msgid "Relay PSK (keep ***redacted*** to preserve)"
+msgstr "中继 PSK（保持 ***redacted*** 不改原密钥）"
+
+msgid "Reload Config"
+msgstr "重新拉取配置"
+
+msgid "Reloaded forms from JSON editor."
+msgstr "已从 JSON 编辑器刷新表单。"
+
+msgid "Remote Gateway"
+msgstr "服务端配置"
+
+msgid "Remote Gateway Management & Routing"
+msgstr "远程服务端配置与路由规则"
+
+msgid "Remote Management Authorized"
+msgstr "已授权远端管理"
+
+msgid "Remote Management Disabled on Server (set peers[].allow_remote_mgmt=true)"
+msgstr "服务端未开启远端管理授权（请在服务端 peers[].allow_remote_mgmt 设为 true）"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "Require Context"
+msgstr "强制上下文"
+
+msgid "Require Tags"
+msgstr "必含标签"
+
+msgid "Reserved Control Bandwidth (bps)"
+msgstr "控制面预留带宽 (bps)"
+
+msgid "Rotate Server Key"
+msgstr "服务端密钥轮换"
+
+msgid "Rule"
+msgstr "规则"
+
+msgid "Saved to "
+msgstr "已持久化写入 "
+
+msgid "Self-lockout warning: "
+msgstr "自我锁死风险警告: "
+
+msgid "Server Active Flows"
+msgstr "服务端活跃连接"
+
+msgid "Server DNS Listen Address"
+msgstr "服务端 DNS 监听地址"
+
+msgid "Server Mihomo Rule Hit Counters"
+msgstr "服务端 Mihomo 规则命中统计"
+
+msgid "Server Next-Hop Relays (relays[])"
+msgstr "服务端出站下一跳中继 (relays[])"
+
+msgid "Server Outbound Relays Status"
+msgstr "服务端出站中继状态"
+
+msgid "Server Peer Tag Permissions & Bandwidth Budget"
+msgstr "服务端 Peer 标签授权与带宽预算"
+
+msgid "Server Plain UDP / TCP DNS Forwarder"
+msgstr "服务端明文 UDP / TCP DNS 转发器"
+
+msgid "Server Routing Rules (Mihomo Sub-Rules)"
+msgstr "服务端路由规则（Mihomo 子规则集）"
+
+msgid "Server key rotation initiated."
+msgstr "已向服务端发起会话密钥轮换。"
+
+msgid "Server rekey failed: "
+msgstr "服务端密钥轮换失败: "
+
+msgid "Server validation failed: "
+msgstr "服务端校验失败: "
+
+msgid "Status"
+msgstr "状态"
+
+msgid "Status: "
+msgstr "状态: "
+
+msgid "Storage: "
+msgstr "存储: "
+
+msgid "Sync Forms to JSON"
+msgstr "将表单同步到 JSON"
+
+msgid "Synced form changes to JSON editor."
+msgstr "已将表单修改同步到 JSON 编辑器。"
+
+msgid "TX Cap (bps)"
+msgstr "出方向上限 TX (bps)"
+
+msgid "TX Only"
+msgstr "仅出方向计量"
+
+msgid "Target"
+msgstr "目标"
+
+msgid "Target Egress Epoch"
+msgstr "目标出口代次"
+
+msgid "Target Egress ID"
+msgstr "目标出口 ID"
+
+msgid "Target Name (used in Mihomo rules)"
+msgstr "目标代号（供 Mihomo 规则引用）"
+
+msgid "Target Server:"
+msgstr "远程服务端:"
+
+msgid "Unavailable"
+msgstr "不可用"
+
+msgid "Unknown"
+msgstr "未知"
+
+msgid "Unmatched Fallback Action"
+msgstr "未命中规则默认动作"
+
+msgid "Validate Changes"
+msgstr "校验变更"
+
+msgid "Validation failed"
+msgstr "校验未通过"
+
+msgid "Validation passed"
+msgstr "校验通过"
+
+msgid "Version: "
+msgstr "版本: "
+
+msgid "persistent"
+msgstr "自动持久化"
+
+msgid "unnamed"
+msgstr "未命名"

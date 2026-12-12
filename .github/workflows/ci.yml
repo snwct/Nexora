@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Unit & Netlab Simulation Tests
+        run: go test -race -count=1 ./...
+
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Cross-compile Linux and OpenWrt targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="/tmp/nexora-ci-build"
+          mkdir -p "$OUT"
+          for target in \
+            linux/amd64/ \
+            linux/arm64/ \
+            linux/arm/GOARM=7 \
+            linux/mipsle/GOMIPS=softfloat \
+            linux/mips/GOMIPS=softfloat \
+            linux/riscv64/ \
+            linux/386/; do
+            IFS=/ read -r GOOS GOARCH EXTRA <<< "$target"
+            DIR="${OUT}/${GOOS}-${GOARCH}"
+            mkdir -p "$DIR"
+            echo "Building ${GOOS}/${GOARCH} ${EXTRA}..."
+            env CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" ${EXTRA:+$EXTRA} \
+              go build -trimpath -ldflags "-s -w" -o "${DIR}/nexora-edge" ./cmd/nexora-edge
+            env CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" ${EXTRA:+$EXTRA} \
+              go build -trimpath -ldflags "-s -w" -o "${DIR}/nexora-gateway" ./cmd/nexora-gateway
+            env CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" ${EXTRA:+$EXTRA} \
+              go build -trimpath -ldflags "-s -w" -o "${DIR}/nexoractl" ./cmd/nexoractl
+          done
+      - name: Validate example configs, OpenWrt scripts, and JS assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          /tmp/nexora-ci-build/linux-amd64/nexora-edge -dry-run -config deploy/examples/edge.json
+          /tmp/nexora-ci-build/linux-amd64/nexora-edge -print-netplan -config deploy/examples/edge.json | jq . >/dev/null
+          /tmp/nexora-ci-build/linux-amd64/nexora-gateway -dry-run -config deploy/examples/gateway.json
+          /tmp/nexora-ci-build/linux-amd64/nexora-gateway -print-netplan -config deploy/examples/gateway.json | jq . >/dev/null
+          sh -n openwrt/package/nexora/files/nexora.init
+          sh -n openwrt/package/nexora/files/nexora.hotplug
+          sh -n openwrt/luci-app-nexora/root/usr/libexec/rpcd/luci.nexora
+          jq . openwrt/luci-app-nexora/root/usr/share/luci/menu.d/luci-app-nexora.json >/dev/null
+          jq . openwrt/luci-app-nexora/root/usr/share/rpcd/acl.d/luci-app-nexora.json >/dev/null
+          node --check web/assets/app.js
+          node --check openwrt/luci-app-nexora/htdocs/luci-static/resources/view/nexora/overview.js
+          node --check openwrt/luci-app-nexora/htdocs/luci-static/resources/view/nexora/settings.js
+          node --check openwrt/luci-app-nexora/htdocs/luci-static/resources/view/nexora/rules.js
+          node --check openwrt/luci-app-nexora/htdocs/luci-static/resources/view/nexora/diagnostics.js

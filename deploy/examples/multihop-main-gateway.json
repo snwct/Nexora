@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "role": "gateway",
+  "identity": {
+    "key_ref": "gw-main",
+    "gateway_id": "22222222222222222222222222222222",
+    "network_domain": 1,
+    "listen_tcp": "0.0.0.0:4433",
+    "listen_udp": "0.0.0.0:4433"
+  },
+  "peers": [
+    {
+      "key_ref": "home-router",
+      "edge_id": "11111111111111111111111111111111",
+      "handle": "3333333333333333",
+      "psk": "44444444444444444444444444444444",
+      "network_domain": 1,
+      "allowed_egresses": [1],
+      "allowed_prefixes": ["192.168.10.0/24", "fd7e:6e78:10::/48"],
+      "allowed_tags": ["personal", "smart-route", "hk-only"],
+      "allowed_relay_targets": ["HK-NEXT"],
+      "allow_remote_mgmt": true
+    }
+  ],
+  "egresses": [
+    {
+      "id": 1,
+      "name": "main-direct",
+      "epoch": 1,
+      "tun_name": "nexora0",
+      "tun_mtu": 1280,
+      "tun_addr_v4": "100.64.200.1/30",
+      "tun_addr_v6": "fd7e:6e78:200::1/126",
+      "snat_interface": "eth0",
+      "ipv6_mode": "nat66",
+      "uplink_bps": 200000000,
+      "downlink_bps": 200000000
+    }
+  ],
+  "relays": [
+    {
+      "name": "HK-NEXT",
+      "display_name": "香港节点",
+      "enabled": true,
+      "gateway": {
+        "id": "gw-hk",
+        "name": "HK Gateway",
+        "bootstrap_addr": "203.0.113.50:4433",
+        "udp_endpoints": ["203.0.113.50:4433"],
+        "addr_family": 4,
+        "allow_tcp_fallback": true,
+        "enabled": true
+      },
+      "identity": {
+        "key_ref": "main-to-hk",
+        "edge_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "gateway_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "handle": "cccccccccccccccc",
+        "psk": "dddddddddddddddddddddddddddddddd",
+        "network_domain": 1,
+        "allowed_egresses": [1],
+        "allowed_prefixes": ["192.168.10.0/24", "fd7e:6e78:10::/48"]
+      },
+      "egress_id": 1,
+      "egress_epoch": 1,
+      "on_failure": "reject"
+    }
+  ],
+  "mihomo": {
+    "enabled": true,
+    "default_direct_label": "主节点直出",
+    "unmatched_action": "reject",
+    "geoip_data": {
+      "CN": ["223.5.5.0/24", "119.29.29.0/24", "2400:3200::/32"]
+    },
+    "geosite_data": {
+      "cn": ["qq.com", "baidu.com", "taobao.com", "cn"]
+    },
+    "tag_bindings": [
+      {
+        "id": "bind-hk-only",
+        "priority": 10,
+        "require_tags": ["hk-only"],
+        "policy": "hk-only"
+      },
+      {
+        "id": "bind-smart-route",
+        "priority": 20,
+        "require_tags": ["smart-route"],
+        "policy": "cn-direct-hk"
+      }
+    ],
+    "rules": [
+      "MATCH,DIRECT"
+    ],
+    "sub_rules": {
+      "cn-direct-hk": [
+        "GEOSITE,cn,DIRECT",
+        "GEOIP,CN,DIRECT,no-resolve",
+        "MATCH,HK-NEXT"
+      ],
+      "hk-only": [
+        "MATCH,HK-NEXT"
+      ]
+    }
+  },
+  "dns": {
+    "enabled": true,
+    "listen_addr": ":5353",
+    "protocol": "both",
+    "upstreams": ["udp://1.1.1.1:53", "tcp://8.8.8.8:53"],
+    "min_ttl_sec": 30,
+    "max_ttl_sec": 3600
+  },
+  "gateway_budget": {
+    "metering_mode": "per_direction",
+    "rx_cap_bps": 200000000,
+    "tx_cap_bps": 200000000,
+    "reserved_bps": 10000000,
+    "alpha_uplink": 1.06,
+    "alpha_downlink": 1.06
+  },
+  "platform": {
+    "enable_linux_net": true,
+    "nft_table": "nexora"
+  },
+  "observability": {
+    "listen_addr": "127.0.0.1:9481",
+    "metrics_interval_ms": 1000,
+    "log_level": "info"
+  }
+}
