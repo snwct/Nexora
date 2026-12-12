@@ -29,6 +29,7 @@ type PathMetricSnapshot struct {
 	PathEpoch         uint32  `json:"path_epoch"`
 	WANID             uint32  `json:"wan_id"`
 	WANName           string  `json:"wan_name"`
+	Priority          uint32  `json:"priority"`
 	State             string  `json:"state"`
 	Carrier           string  `json:"carrier"`
 	CarrierDegraded   bool    `json:"carrier_degraded"`

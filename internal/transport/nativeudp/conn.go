@@ -61,6 +61,19 @@ func (c *Conn) ReadFrom(dst []byte) (int, netip.AddrPort, error) {
 	return c.udp.ReadFromUDPAddrPort(dst)
 }
 
+// BatchDatagram describes one UDP packet for batched transmission.
+type BatchDatagram struct {
+	Data []byte
+	Addr netip.AddrPort
+}
+
+// BatchReadPacket holds one receive buffer and decoded source address for ReadBatch.
+type BatchReadPacket struct {
+	Buf  []byte
+	N    int
+	Addr netip.AddrPort
+}
+
 // WriteTo sends a single datagram to dstAddr using zero-alloc WriteToUDPAddrPort.
 func (c *Conn) WriteTo(b []byte, dstAddr netip.AddrPort) (int, error) {
 	return c.udp.WriteToUDPAddrPort(b, dstAddr)

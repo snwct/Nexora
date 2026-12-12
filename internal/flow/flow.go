@@ -783,18 +783,36 @@ func (t *Table) RetireByFilter(originEdgeID, deviceID string, now time.Time) []u
 	return matched
 }
 
-// ReapIdle retires flows idle longer than idleTTL, prunes old retired tombstones,
-// and returns the list of retired FlowIDs so callers can clean up reorder buffers.
+// ReapIdle retires flows idle longer than idleTTL (with shorter TTLs for
+// unanswered zero-RX flows and short-lived UDP flows to keep router memory lean),
+// prunes old retired tombstones, and returns retired FlowIDs for reorder cleanup.
 func (t *Table) ReapIdle(now time.Time, idleTTL, retiredTTL time.Duration) []uint64 {
 	var reaped []uint64
 	nowNs := now.UnixNano()
 	idleNs := int64(idleTTL)
+	unansweredNs := int64(min(idleTTL, 30*time.Second))
+	udpIdleNs := int64(min(idleTTL, 90*time.Second))
 	for i := 0; i < NumShards; i++ {
 		ish := &t.idShards[i]
 		var toRetire []uint64
 		ish.mu.Lock()
 		for id, f := range ish.byID {
-			if nowNs-f.lastActiveNs.Load() >= idleNs {
+			age := nowNs - f.lastActiveNs.Load()
+			if age < unansweredNs {
+				continue
+			}
+			ttl := idleNs
+			if f.rxPkts.Load() == 0 {
+				ttl = unansweredNs
+			} else if age >= udpIdleNs {
+				f.mu.RLock()
+				isUDP := f.Tuple.Proto == ProtoUDP
+				f.mu.RUnlock()
+				if isUDP {
+					ttl = udpIdleNs
+				}
+			}
+			if age >= ttl {
 				toRetire = append(toRetire, id)
 			}
 		}

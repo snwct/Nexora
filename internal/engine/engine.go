@@ -148,6 +148,21 @@ func (r *InboundResult) Reset() {
 	r.Dropped = 0
 }
 
+// ExternalPathMetrics supplies live kernel-level congestion, RTT, and queue
+// backpressure metrics for stream-based native paths (e.g. CarrierNativeTCP).
+type ExternalPathMetrics struct {
+	SRTT            time.Duration
+	RTTVar          time.Duration
+	MinRTT          time.Duration
+	OneWayDelay     time.Duration
+	DeliveryRateBps float64
+	PacingRateBps   float64
+	LossRate        float64
+	CwndBytes       int
+	InFlightBytes   int
+	CanSend         bool
+}
+
 type pathRuntime struct {
 	p          *path.Path
 	group      string
@@ -156,6 +171,8 @@ type pathRuntime struct {
 	txTracker  *feedback.PathTracker
 	rxAck      *feedback.AckReceiver
 	cc         *congestion.PathController
+	extMetrics func(now time.Time, wireBytes int) ExternalPathMetrics
+	observeRTT func(rtt time.Duration)
 	txWire     atomic.Uint64
 	rxWire     atomic.Uint64
 	rateMu     sync.Mutex
@@ -164,6 +181,63 @@ type pathRuntime struct {
 	prevTxWire uint64
 	prevRxWire uint64
 	lastRateAt time.Time
+	softMu     sync.Mutex
+	softTokens float64
+	softLastNs int64
+}
+
+const (
+	defaultOverflowUtilRatio = 0.85
+	softCapBurstBytes        = 24 * 1024
+)
+
+func (rt *pathRuntime) refillSoftLocked(now time.Time, softRateBytesPS float64) {
+	nowNs := now.UnixNano()
+	if rt.softLastNs == 0 {
+		rt.softTokens = softCapBurstBytes
+		rt.softLastNs = nowNs
+		return
+	}
+	if nowNs > rt.softLastNs {
+		dt := float64(nowNs-rt.softLastNs) / 1e9
+		rt.softTokens += dt * softRateBytesPS
+		if rt.softTokens > softCapBurstBytes {
+			rt.softTokens = softCapBurstBytes
+		}
+		rt.softLastNs = nowNs
+	}
+}
+
+func (rt *pathRuntime) isSoftCapSaturated(wireBytes int, capBps uint64, utilRatio float64, now time.Time) bool {
+	if capBps == 0 || utilRatio <= 0 {
+		return false
+	}
+	softRateBytesPS := float64(capBps) * utilRatio / 8.0
+	if softRateBytesPS <= 0 {
+		return false
+	}
+	rt.softMu.Lock()
+	rt.refillSoftLocked(now, softRateBytesPS)
+	sat := rt.softTokens < float64(wireBytes)
+	rt.softMu.Unlock()
+	return sat
+}
+
+func (rt *pathRuntime) consumeSoftCap(wireBytes int, capBps uint64, utilRatio float64, now time.Time) {
+	if capBps == 0 || utilRatio <= 0 || wireBytes <= 0 {
+		return
+	}
+	softRateBytesPS := float64(capBps) * utilRatio / 8.0
+	if softRateBytesPS <= 0 {
+		return
+	}
+	rt.softMu.Lock()
+	rt.refillSoftLocked(now, softRateBytesPS)
+	rt.softTokens -= float64(wireBytes)
+	if rt.softTokens < 0 {
+		rt.softTokens = 0
+	}
+	rt.softMu.Unlock()
 }
 
 // Node is the shared L3 multi-path aggregation core used by both Edge and
@@ -191,6 +265,9 @@ type Node struct {
 
 	runtimes         map[uint32]*pathRuntime
 	rtSlice          atomic.Pointer[[]*pathRuntime] // lock-free read snapshot of runtimes
+	wanWeights       atomic.Pointer[map[uint32]uint32]
+	wanPriorities    atomic.Pointer[map[uint32]uint32]
+	overflowUtilBits atomic.Uint64 // math.Float64bits(ratio in (0,1])
 	pingSeq          atomic.Uint64
 	ctrlRotateIdx    atomic.Uint64
 	lastCouplingNs   atomic.Int64
@@ -215,7 +292,12 @@ type NodeConfig struct {
 	Devices      *device.Directory
 	Budgets      *budget.Manager
 	Recovery     recovery.Policy
-	Telemetry    *telemetry.Collector
+	ScheduleMode    scheduler.ScheduleMode
+	PriorityPolicy  scheduler.PriorityPolicy
+	WANWeights      map[uint32]uint32
+	WANPriorities   map[uint32]uint32
+	OverflowUtilPct float64
+	Telemetry       *telemetry.Collector
 	OnFlowClosed func(flowID uint64)
 	OnTxReady    func()
 	NowFunc      func() time.Time
@@ -266,6 +348,8 @@ func NewNode(cfg NodeConfig) *Node {
 	}
 	emptyRts := make([]*pathRuntime, 0)
 	n.rtSlice.Store(&emptyRts)
+	n.SetScheduleConfig(cfg.ScheduleMode, cfg.WANWeights)
+	n.SetPriorityConfig(cfg.PriorityPolicy, cfg.WANPriorities, cfg.OverflowUtilPct)
 	// Wire 2-phase UDP KEY_UPDATE hooks; keep KeyOverlapWindow intact after confirm
 	// so in-flight datagrams on slower WANs decrypt cleanly.
 	cfg.Session.SetKeyStageHooks(
@@ -376,12 +460,95 @@ func (n *Node) SealControlOnPath(pathID uint32, frames []protocol.Frame, flags u
 	return n.encryptFramesOnPath(rt, frames, flags, 0, 0, 0, 0, 0, false, true, false, remote, now)
 }
 
+// SetScheduleConfig atomically updates the path scheduling mode and optional
+// per-WAN weight overrides (safe for live hot-reload).
+func (n *Node) SetScheduleConfig(mode scheduler.ScheduleMode, wanWeights map[uint32]uint32) {
+	n.Selector.SetMode(mode)
+	if len(wanWeights) > 0 {
+		cp := make(map[uint32]uint32, len(wanWeights))
+		for k, v := range wanWeights {
+			if v > 0 {
+				cp[k] = v
+			}
+		}
+		n.wanWeights.Store(&cp)
+	} else {
+		n.wanWeights.Store(nil)
+	}
+}
+
+func (n *Node) effectivePathWeight(p *path.Path) uint32 {
+	if wm := n.wanWeights.Load(); wm != nil {
+		if w := (*wm)[p.WANID]; w > 0 {
+			return w
+		}
+	}
+	if w := p.Weight(); w > 0 {
+		return w
+	}
+	return 1
+}
+
+// SetPriorityConfig atomically updates multi-tier WAN priority policy,
+// optional per-WAN priority overrides, and the soft-saturation utilization ratio.
+func (n *Node) SetPriorityConfig(policy scheduler.PriorityPolicy, wanPriorities map[uint32]uint32, overflowUtilPct float64) {
+	n.Selector.SetPriorityPolicy(policy)
+	if len(wanPriorities) > 0 {
+		cp := make(map[uint32]uint32, len(wanPriorities))
+		for k, v := range wanPriorities {
+			if v > 0 {
+				cp[k] = v
+			}
+		}
+		n.wanPriorities.Store(&cp)
+	} else {
+		n.wanPriorities.Store(nil)
+	}
+	ratio := overflowUtilPct
+	if ratio > 1.0 && ratio <= 100.0 {
+		ratio = ratio / 100.0
+	}
+	if ratio <= 0 || ratio > 1.0 {
+		ratio = defaultOverflowUtilRatio
+	}
+	n.overflowUtilBits.Store(math.Float64bits(ratio))
+}
+
+func (n *Node) overflowUtilRatio() float64 {
+	if bits := n.overflowUtilBits.Load(); bits != 0 {
+		if r := math.Float64frombits(bits); r > 0 && r <= 1.0 {
+			return r
+		}
+	}
+	return defaultOverflowUtilRatio
+}
+
+func (n *Node) effectivePathPriority(p *path.Path) uint32 {
+	if pm := n.wanPriorities.Load(); pm != nil {
+		if pr := (*pm)[p.WANID]; pr > 0 {
+			return pr
+		}
+	}
+	return p.Priority()
+}
+
+// SetPathExternalMetrics attaches a live kernel-metric provider (e.g. Linux
+// TCP_INFO + SIOCOUTQ) for a CarrierNativeTCP path.
+func (n *Node) SetPathExternalMetrics(pathID uint32, metricsFn func(time.Time, int) ExternalPathMetrics, rttFn func(time.Duration)) {
+	n.mu.Lock()
+	if rt, ok := n.runtimes[pathID]; ok {
+		rt.extMetrics = metricsFn
+		rt.observeRTT = rttFn
+	}
+	n.mu.Unlock()
+}
+
 func (n *Node) recomputeCoupling() {
 	rts := n.runtimeList()
 	var buf [16]congestion.PathStateInput
 	inputs := buf[:0]
 	for _, rt := range rts {
-		if !rt.p.IsSchedulable() || rt.p.Carrier == protocol.CarrierTCPDegraded {
+		if !rt.p.IsSchedulable() || rt.p.Carrier != protocol.CarrierNativeUDP {
 			continue
 		}
 		cs := rt.cc.Snapshot()
@@ -728,6 +895,63 @@ func (n *Node) buildCandidatesInto(dst []scheduler.PathCandidate, egressID uint3
 	for _, rt := range rts {
 		st := rt.p.State()
 		schedulable := st == path.StateActive || st == path.StateWarmup || st == path.StateDegraded
+		if rt.p.Carrier == protocol.CarrierNativeTCP {
+			wireNeed := payloadLen + protocol.FrameHeaderSize + protocol.IPDataHeaderSize + 18
+			var em ExternalPathMetrics
+			if rt.extMetrics != nil {
+				em = rt.extMetrics(now, wireNeed)
+			} else {
+				em = ExternalPathMetrics{
+					SRTT:            20 * time.Millisecond,
+					RTTVar:          5 * time.Millisecond,
+					MinRTT:          20 * time.Millisecond,
+					OneWayDelay:     10 * time.Millisecond,
+					DeliveryRateBps: 80_000_000,
+					PacingRateBps:   80_000_000,
+					CwndBytes:       96 * 1024,
+					CanSend:         true,
+				}
+			}
+			refRate := max(em.PacingRateBps, em.DeliveryRateBps)
+			budgetOK, effRate := n.Budgets.CheckAndRate(rt.p.WANID, rt.group, egressID, uplink, wireNeed, refRate, now)
+			if effRate <= 0 {
+				effRate = refRate
+			}
+			utilRatio := n.overflowUtilRatio()
+			softSat := rt.isSoftCapSaturated(wireNeed, rt.p.SoftCapBps(), utilRatio, now)
+			if !softSat && em.CwndBytes > 0 {
+				if em.InFlightBytes >= int(float64(em.CwndBytes)*0.70) {
+					softSat = true
+				} else if effRate > 0 {
+					drainSec := float64(em.InFlightBytes) / math.Max(effRate/8.0, 64*1024)
+					if drainSec >= 0.020 {
+						softSat = true
+					}
+				}
+			}
+			cands = append(cands, scheduler.PathCandidate{
+				PathID:           rt.p.ID,
+				WANID:            rt.p.WANID,
+				Priority:         n.effectivePathPriority(rt.p),
+				Weight:           n.effectivePathWeight(rt.p),
+				Carrier:          rt.p.Carrier,
+				Schedulable:      schedulable,
+				CwndAvailable:    em.CanSend,
+				BudgetAvailable:  budgetOK,
+				PacingBlocked:    false,
+				SoftSaturated:    softSat,
+				NextSendAt:       now,
+				EffectiveRateBps: effRate,
+				OneWayDelay:      em.OneWayDelay,
+				RTTVar:           em.RTTVar,
+				LossRate:         em.LossRate,
+				MaxInnerPayload:  protocol.MaxInnerIPPacket,
+				InFlightBytes:    em.InFlightBytes,
+				CwndBytes:        em.CwndBytes,
+				Degraded:         st == path.StateDegraded,
+			})
+			continue
+		}
 		maxPayload := rt.p.MTU.MaxInnerPayload()
 		wireNeed := payloadLen + protocol.OuterOverhead + protocol.IPDataHeaderSize
 		if maxPayload > 0 && payloadLen > maxPayload {
@@ -748,20 +972,37 @@ func (n *Node) buildCandidatesInto(dst []scheduler.PathCandidate, egressID uint3
 		if effRate <= 0 {
 			effRate = ccSt.PacingRateBps
 		}
+		utilRatio := n.overflowUtilRatio()
+		softSat := rt.isSoftCapSaturated(wireNeed, rt.p.SoftCapBps(), utilRatio, now)
+		if !softSat && rt.p.Carrier == protocol.CarrierNativeUDP && ccSt.CwndBytes > 0 {
+			if ccSt.InFlightBytes >= int(float64(ccSt.CwndBytes)*0.75) {
+				softSat = true
+			} else if effRate > 0 {
+				drainSec := float64(ccSt.InFlightBytes) / math.Max(effRate/8.0, 64*1024)
+				if drainSec >= 0.020 {
+					softSat = true
+				}
+			}
+		}
 		cands = append(cands, scheduler.PathCandidate{
 			PathID:           rt.p.ID,
 			WANID:            rt.p.WANID,
+			Priority:         n.effectivePathPriority(rt.p),
+			Weight:           n.effectivePathWeight(rt.p),
 			Carrier:          rt.p.Carrier,
 			Schedulable:      schedulable,
 			CwndAvailable:    cwndOK,
 			BudgetAvailable:  budgetOK,
 			PacingBlocked:    pacingBlocked,
+			SoftSaturated:    softSat,
 			NextSendAt:       nextSend,
 			EffectiveRateBps: effRate,
 			OneWayDelay:      fbStats.OneWayDelayEst,
 			RTTVar:           fbStats.RTTVar,
 			LossRate:         fbStats.LossRate,
 			MaxInnerPayload:  maxPayload,
+			InFlightBytes:    ccSt.InFlightBytes,
+			CwndBytes:        ccSt.CwndBytes,
 			Degraded:         st == path.StateDegraded || rt.p.Carrier == protocol.CarrierTCPDegraded,
 		})
 	}
@@ -852,7 +1093,7 @@ func (n *Node) sealItemOnPathInto(out []OutboundDatagram, rt *pathRuntime, item 
 		return out
 	}
 
-	if len(item.Payload)+extraOverhead <= maxInner || rt.p.Carrier == protocol.CarrierTCPDegraded {
+	if len(item.Payload)+extraOverhead <= maxInner || rt.p.Carrier == protocol.CarrierTCPDegraded || rt.p.Carrier == protocol.CarrierNativeTCP {
 		fpn := assignFPN()
 		var scratch [PacketBufSize]byte
 		plain := scratch[:0]
@@ -1081,6 +1322,7 @@ func (n *Node) sealSingleIPDataFast(rt *pathRuntime, item *scheduler.PacketItem,
 	rt.txMu.Unlock()
 
 	rt.txWire.Add(uint64(len(wire)))
+	rt.consumeSoftCap(len(wire), rt.p.SoftCapBps(), n.overflowUtilRatio(), now)
 	rt.p.RecordTx(now)
 	n.Telemetry.AddOuterWire(uplink, len(wire))
 	if item.IsRepair {
@@ -1140,11 +1382,18 @@ func (n *Node) encryptRawPayloadOnPath(
 	now time.Time,
 ) (OutboundDatagram, bool) {
 	uplink := n.SendDir == protocol.DirectionUplink
-	if rt.p.Carrier == protocol.CarrierTCPDegraded {
+	if rt.p.Carrier == protocol.CarrierTCPDegraded || rt.p.Carrier == protocol.CarrierNativeTCP {
 		if !isControl && !n.Budgets.Admit(rt.p.WANID, rt.group, egressID, uplink, len(plain), now) {
 			return OutboundDatagram{}, false
 		}
-		wire := append([]byte(nil), plain...)
+		var wire []byte
+		var outPool *[]byte
+		if len(plain) <= PacketBufSize {
+			outPool = AcquirePacketBuf()
+			wire = append((*outPool)[:0], plain...)
+		} else {
+			wire = append([]byte(nil), plain...)
+		}
 		rt.txWire.Add(uint64(len(wire)))
 		rt.p.RecordTx(now)
 		n.Telemetry.AddOuterWire(uplink, len(wire))
@@ -1156,7 +1405,8 @@ func (n *Node) encryptRawPayloadOnPath(
 			WANID:      rt.p.WANID,
 			RemoteAddr: rt.p.Remote(),
 			Wire:       wire,
-			Carrier:    protocol.CarrierTCPDegraded,
+			PoolBuf:    outPool,
+			Carrier:    rt.p.Carrier,
 		}, true
 	}
 
@@ -1226,6 +1476,7 @@ func (n *Node) encryptRawPayloadOnPath(
 	rt.cc.OnPacketSent(now, len(wire), inFlight)
 	rt.txMu.Unlock()
 	rt.txWire.Add(uint64(len(wire)))
+	rt.consumeSoftCap(len(wire), rt.p.SoftCapBps(), n.overflowUtilRatio(), now)
 	rt.p.RecordTx(now)
 	n.Telemetry.AddOuterWire(uplink, len(wire))
 	if isRepair {
@@ -1246,23 +1497,32 @@ func (n *Node) encryptRawPayloadOnPath(
 
 func (n *Node) selectControlPathsInto(dst []*pathRuntime) []*pathRuntime {
 	rts := n.runtimeList()
-	var otherBuf [16]*pathRuntime
+	var udpOtherBuf [16]*pathRuntime
+	var tcpOtherBuf [16]*pathRuntime
 	activeClean := dst[:0]
-	other := otherBuf[:0]
+	udpOther := udpOtherBuf[:0]
+	tcpOther := tcpOtherBuf[:0]
 	for _, rt := range rts {
 		st := rt.p.State()
 		if st != path.StateActive && st != path.StateWarmup && st != path.StateDegraded {
 			continue
 		}
-		if st == path.StateActive && rt.p.Carrier == protocol.CarrierNativeUDP && rt.txTracker.Stats().PTOCount == 0 {
+		if rt.p.Carrier == protocol.CarrierTCPDegraded {
+			tcpOther = append(tcpOther, rt)
+			continue
+		}
+		if st == path.StateActive && rt.txTracker.Stats().PTOCount == 0 {
 			activeClean = append(activeClean, rt)
 		} else {
-			other = append(other, rt)
+			udpOther = append(udpOther, rt)
 		}
 	}
 	pool := activeClean
-	if len(pool) == 0 {
-		pool = append(dst[:0], other...)
+	if len(pool) == 0 && len(udpOther) > 0 {
+		pool = append(dst[:0], udpOther...)
+	}
+	if len(pool) == 0 && len(tcpOther) > 0 {
+		pool = append(dst[:0], tcpOther...)
 	}
 	for i := 1; i < len(pool); i++ {
 		for j := i; j > 0 && controlPathScore(pool[j]) < controlPathScore(pool[j-1]); j-- {
@@ -1306,7 +1566,7 @@ func (n *Node) emitControlAndAcksInto(out []OutboundDatagram, now time.Time) []O
 
 	// Emit per-path ACKs (same-path preferred; cross-path fallback if receive path degraded/failed).
 	for _, rt := range rts {
-		if rt.p.Carrier == protocol.CarrierTCPDegraded || !rt.rxAck.ShouldSendAck(now, false) {
+		if rt.p.Carrier != protocol.CarrierNativeUDP || !rt.rxAck.ShouldSendAck(now, false) {
 			continue
 		}
 		target := rt
@@ -1395,7 +1655,7 @@ probes:
 // encryptAckOnPath encodes a PACKET_ACK frame directly into a pooled buffer at
 // offset OuterHeaderSize and seals in-place with zero heap allocations.
 func (n *Node) encryptAckOnPath(rt *pathRuntime, ack protocol.PacketAck, now time.Time) (OutboundDatagram, bool) {
-	if rt.p.Carrier == protocol.CarrierTCPDegraded {
+	if rt.p.Carrier == protocol.CarrierTCPDegraded || rt.p.Carrier == protocol.CarrierNativeTCP {
 		var scratch [600]byte
 		raw, err := protocol.AppendPacketAckFrame(scratch[:0], ack)
 		if err != nil {
@@ -1443,6 +1703,7 @@ func (n *Node) encryptAckOnPath(rt *pathRuntime, ack protocol.PacketAck, now tim
 	rt.txMu.Unlock()
 
 	rt.txWire.Add(uint64(len(wire)))
+	rt.consumeSoftCap(len(wire), rt.p.SoftCapBps(), n.overflowUtilRatio(), now)
 	rt.p.RecordTx(now)
 	n.Telemetry.AddOuterWire(uplink, len(wire))
 	n.Telemetry.AddControl(len(wire))
@@ -1584,6 +1845,17 @@ func (n *Node) HandleInboundDatagramParsedInto(hdr protocol.OuterHeader, remote 
 
 // HandleDegradedFrames processes decrypted inner frames received over a tcpfallback.Carrier.
 func (n *Node) HandleDegradedFrames(pathID uint32, plain []byte, now time.Time) InboundResult {
+	return n.HandleStreamFrames(pathID, plain, now)
+}
+
+// HandleNativeTCPFrames processes decrypted coalesced inner frames received over a nativetcp.PathConn.
+func (n *Node) HandleNativeTCPFrames(pathID uint32, plain []byte, now time.Time) InboundResult {
+	return n.HandleStreamFrames(pathID, plain, now)
+}
+
+// HandleStreamFrames processes decrypted inner frames received over any reliable
+// stream carrier (CarrierNativeTCP or CarrierTCPDegraded).
+func (n *Node) HandleStreamFrames(pathID uint32, plain []byte, now time.Time) InboundResult {
 	var res InboundResult
 	rt := n.lookupRuntime(pathID)
 	if rt == nil {
@@ -1593,7 +1865,7 @@ func (n *Node) HandleDegradedFrames(pathID uint32, plain []byte, now time.Time) 
 	rt.rxWire.Add(uint64(len(plain)))
 	n.Telemetry.AddOuterWire(n.RecvDir == protocol.DirectionUplink, len(plain))
 	rt.p.RecordRx(len(plain), now)
-	var frameBuf [8]protocol.Frame
+	var frameBuf [32]protocol.Frame
 	frames, err := protocol.DecodeFramesInto(plain, frameBuf[:0])
 	if err != nil {
 		res.Dropped++
@@ -1861,8 +2133,16 @@ func (n *Node) handlePacketAck(ack protocol.PacketAck, now time.Time) {
 			n.Telemetry.RecordEvent("info", "path", fmt.Sprintf("path %d warmup complete -> ACTIVE", rt.p.ID), now)
 		}
 		rt.cc.OnAck(outcome.AckedBytes, st.SRTT, outcome.LargestAckedSentAt, false, now)
+		if outcome.DeliveryRateBps > 0 {
+			rt.cc.UpdateDeliveryRate(outcome.DeliveryRateBps, st.MinRTT, now)
+		}
+		rt.cc.ExitSlowStartIfInflated(st.SRTT, st.MinRTT)
 	}
 
+	ackedBytes := outcome.AckedBytes
+	if len(outcome.SpuriousPackets) > 0 && rt.p.Carrier == protocol.CarrierNativeUDP {
+		rt.cc.OnSpuriousLoss(now)
+	}
 	hasLoss := len(outcome.LostPackets) > 0
 	if hasLoss {
 		latestSent := outcome.LostPackets[len(outcome.LostPackets)-1].SentAt
@@ -1884,9 +2164,19 @@ func (n *Node) handlePacketAck(ack protocol.PacketAck, now time.Time) {
 
 	rttInflation := 1.0
 	if st.MinRTT > 0 {
-		rttInflation = float64(st.SRTT) / float64(st.MinRTT)
+		// Floor baseline RTT at 35ms so normal loaded queuing on low-latency
+		// Wi-Fi/broadband links (e.g. 6ms -> 35-55ms under full saturation) does
+		// not flap DEGRADED (+30ms penalty); EAT balances queuing smoothly while
+		// genuine bufferbloat (>87ms) or >=5% loss still degrades the path.
+		baseRTT := max(st.MinRTT, 35*time.Millisecond)
+		rttInflation = float64(st.SRTT) / float64(baseRTT)
 	}
 	rt.p.UpdateHealth(st.LossRate, rttInflation, now)
+
+	// Immediately wake TX loop when an ACK frees cwnd/in-flight capacity and packets await.
+	if (ackedBytes > 0 || hasLoss) && n.Queue.UsedBytes() > 0 {
+		n.signalTxReady()
+	}
 
 	// Throttle coupling recomputation to every 100ms (or immediately on loss) instead of every ACK.
 	nowNs := now.UnixNano()
@@ -1952,6 +2242,20 @@ func (n *Node) processLossAndPTOInto(probes []OutboundDatagram, now time.Time) [
 		if rt.p.Carrier == protocol.CarrierTCPDegraded {
 			continue
 		}
+		if rt.p.Carrier == protocol.CarrierNativeTCP {
+			// Native TCP relies on kernel BBR + TCP_USER_TIMEOUT; emit lightweight
+			// keepalive PING frames only when the path is completely idle.
+			if rt.p.IsSchedulable() && now.Sub(rt.p.LastRxAt()) >= pathIdleKeepalive && now.Sub(rt.p.LastTxAt()) >= pathIdleKeepalive {
+				ping := protocol.Ping{
+					Seq:             n.pingSeq.Add(1),
+					SendTimestampUs: uint64(now.UnixMicro()),
+				}.Encode()
+				if dg, ok := n.encryptFramesOnPath(rt, []protocol.Frame{ping}, 0, 0, 0, 0, 0, 0, false, true, false, netip.AddrPort{}, now); ok {
+					probes = append(probes, dg)
+				}
+			}
+			continue
+		}
 
 		// Standard time-threshold loss detection.
 		lost := rt.txTracker.DetectTimeouts(now)
@@ -1992,7 +2296,7 @@ func (n *Node) processLossAndPTOInto(probes []OutboundDatagram, now time.Time) [
 				_ = rt.p.Transition(path.StateDegraded, "pto_consecutive", now)
 				n.Telemetry.RecordEvent("warn", "path", fmt.Sprintf("path %d degraded after %d consecutive PTOs", rt.p.ID, ptoCnt), now)
 			}
-			if ptoCnt >= maxConsecutivePTOs || now.Sub(rt.p.LastRxAt()) >= pathDeadRxTimeout {
+			if (ptoCnt >= maxConsecutivePTOs && now.Sub(rt.p.LastRxAt()) >= 5*time.Second) || now.Sub(rt.p.LastRxAt()) >= pathDeadRxTimeout {
 				if err := rt.p.Transition(path.StateFailed, "pto_dead_timeout", now); err == nil {
 					allLost, lostBytes := rt.txTracker.DrainAllInFlightAsLost()
 					if lostBytes > 0 {
@@ -2427,7 +2731,16 @@ func (n *Node) deliverLogicalPacket(rt *pathRuntime, flowID, fpn uint64, ipPkt [
 	if ref := f.ReorderBuf.Load(); ref != nil {
 		fb = ref.Val.(*reorder.FlowBuffer)
 	} else {
-		fb = n.Reorder.GetOrCreate(flowID, b.Delivery, b.Class, time.Duration(b.ReorderBudgetMs)*time.Millisecond)
+		budget := time.Duration(b.ReorderBudgetMs) * time.Millisecond
+		if budget <= 0 {
+			budget = 120 * time.Millisecond
+		}
+		if b.Class == protocol.ClassBulk {
+			if adapt := n.adaptiveBulkReorderBudget(budget); adapt < budget {
+				budget = adapt
+			}
+		}
+		fb = n.Reorder.GetOrCreate(flowID, b.Delivery, b.Class, budget)
 		f.ReorderBuf.Store(&flow.ReorderRef{Val: fb})
 	}
 	single, ready := fb.PushFast(fpn, ipPkt, now)
@@ -2446,6 +2759,49 @@ func (n *Node) deliverLogicalPacket(rt *pathRuntime, flowID, fpn uint64, ipPkt [
 		}
 		res.DeliverIP = append(res.DeliverIP, DeliveredPacket{EgressID: b.EgressID, FlowID: flowID, Data: pkt, PoolBuf: bp})
 	}
+}
+
+func (n *Node) adaptiveBulkReorderBudget(configured time.Duration) time.Duration {
+	rts := n.runtimeList()
+	var maxSRTT time.Duration
+	hasTCP := false
+	now := n.nowFn()
+	for _, rt := range rts {
+		if (rt.p.Carrier != protocol.CarrierNativeUDP && rt.p.Carrier != protocol.CarrierNativeTCP) || !rt.p.IsSchedulable() {
+			continue
+		}
+		var s time.Duration
+		if rt.p.Carrier == protocol.CarrierNativeTCP {
+			hasTCP = true
+			if rt.extMetrics != nil {
+				s = rt.extMetrics(now, 0).SRTT
+			}
+		} else {
+			s = rt.txTracker.Stats().SRTT
+		}
+		if s > maxSRTT {
+			maxSRTT = s
+		}
+	}
+	if maxSRTT <= 0 {
+		return configured
+	}
+	floor := 45 * time.Millisecond
+	pad := 25 * time.Millisecond
+	if hasTCP {
+		// Native TCP is lossless per path; waiting slightly longer avoids premature
+		// gap skips when one WAN experiences a brief Wi-Fi/5G TCP retransmit.
+		floor = 80 * time.Millisecond
+		pad = 40 * time.Millisecond
+	}
+	adapt := 4*maxSRTT + pad
+	if adapt < floor {
+		adapt = floor
+	}
+	if adapt < configured {
+		return adapt
+	}
+	return configured
 }
 
 // TickMaintenance flushes expired reorder gaps, triggers proactive 75% key
@@ -2520,7 +2876,7 @@ func (n *Node) TickMaintenance(now time.Time) (expiredDeliver []DeliveredPacket)
 	n.mu.Unlock()
 
 	if doReap {
-		reapedFlows := n.Flows.ReapIdle(now, 5*time.Minute, 30*time.Second)
+		reapedFlows := n.Flows.ReapIdle(now, 3*time.Minute, 30*time.Second)
 		for idx, fid := range reapedFlows {
 			n.Reorder.Remove(fid)
 			n.notifyFlowClosed(fid)
@@ -2588,6 +2944,17 @@ func (n *Node) PathSnapshots(now time.Time) []telemetry.PathMetricSnapshot {
 
 		fb := rt.txTracker.Stats()
 		cc := rt.cc.Snapshot()
+		if rt.p.Carrier == protocol.CarrierNativeTCP && rt.extMetrics != nil {
+			em := rt.extMetrics(now, 0)
+			fb.SRTT = em.SRTT
+			fb.RTTVar = em.RTTVar
+			fb.MinRTT = em.MinRTT
+			fb.LossRate = em.LossRate
+			fb.InFlightBytes = em.InFlightBytes
+			fb.DeliveryRateBps = em.DeliveryRateBps
+			cc.CwndBytes = em.CwndBytes
+			cc.PacingRateBps = em.PacingRateBps
+		}
 		rate := fb.DeliveryRateBps
 		if rate <= 0 {
 			rate = txRate
@@ -2603,6 +2970,7 @@ func (n *Node) PathSnapshots(now time.Time) []telemetry.PathMetricSnapshot {
 			PathEpoch:         rt.p.Epoch,
 			WANID:             rt.p.WANID,
 			WANName:           rt.p.WANName,
+			Priority:          n.effectivePathPriority(rt.p),
 			State:             rt.p.State().String(),
 			Carrier:           rt.p.Carrier.String(),
 			CarrierDegraded:   rt.p.Carrier == protocol.CarrierTCPDegraded,

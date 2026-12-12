@@ -13,11 +13,14 @@ import (
 
 const (
 	PacketLossThreshold    = 3
+	MaxPacketLossThreshold = 16
 	TimeLossThresholdNum   = 9
 	TimeLossThresholdDen   = 8
 	DefaultInitialRTT      = 50 * time.Millisecond
-	DefaultMaxAckDelay     = 10 * time.Millisecond
+	DefaultMaxAckDelay     = 5 * time.Millisecond
 	DefaultAckBatchTrigger = 2
+	SteadyAckBatchTrigger  = 8
+	SteadyAckWarmupPackets = 32
 	MaxTrackedSentPackets  = 4096 // power of 2
 	sentRingMask           = MaxTrackedSentPackets - 1
 	MaxSpuriousHistory     = 2048 // power of 2
@@ -34,6 +37,7 @@ type AckReceiver struct {
 	maxAckDelay       time.Duration
 	ackElicitingCount int
 	ackBatchTrigger   int
+	totalRx           uint64
 	pathID            uint32
 	pathEpoch         uint32
 	direction         protocol.Direction
@@ -66,6 +70,7 @@ func (r *AckReceiver) OnPacketReceived(pn uint64, ackEliciting bool, now time.Ti
 			r.firstUnackedAt = now
 		}
 		r.ackElicitingCount++
+		r.totalRx++
 	}
 	r.mu.Unlock()
 }
@@ -138,13 +143,23 @@ func (r *AckReceiver) trimLocked(minKeep uint64) {
 }
 
 // ShouldSendAck reports whether an ACK should be emitted now.
+// During steady-state contiguous reception it coalesces up to SteadyAckBatchTrigger
+// packets (capped by maxAckDelay=5ms) to cut reverse ACK PPS by 4x on half-duplex
+// Wi-Fi links, while immediately reverting to ackBatchTrigger=2 on any gap or warmup.
 func (r *AckReceiver) ShouldSendAck(now time.Time, immediate bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.ranges) == 0 || r.ackElicitingCount == 0 {
 		return false
 	}
-	if immediate || r.ackElicitingCount >= r.ackBatchTrigger {
+	if immediate {
+		return true
+	}
+	trigger := r.ackBatchTrigger
+	if len(r.ranges) == 1 && r.totalRx >= SteadyAckWarmupPackets && trigger < SteadyAckBatchTrigger {
+		trigger = SteadyAckBatchTrigger
+	}
+	if r.ackElicitingCount >= trigger {
 		return true
 	}
 	return !r.firstUnackedAt.IsZero() && now.Sub(r.firstUnackedAt) >= r.maxAckDelay
@@ -370,11 +385,12 @@ type PathTracker struct {
 	lastAckElicitAt time.Time
 	lastPTOAt       time.Time
 
-	sentCount     uint64
-	ackedCount    uint64
-	lostCount     uint64
-	spuriousCount uint64
-	lossEWMA      float64
+	sentCount       uint64
+	ackedCount      uint64
+	lostCount       uint64
+	spuriousCount   uint64
+	packetThreshold uint64
+	lossEWMA        float64
 
 	ptoCount  int
 	pathID    uint32
@@ -385,12 +401,13 @@ type PathTracker struct {
 
 func NewPathTracker(pathID, pathEpoch uint32, dir protocol.Direction) *PathTracker {
 	return &PathTracker{
-		pathID:      pathID,
-		pathEpoch:   pathEpoch,
-		direction:   dir,
-		sRTT:        DefaultInitialRTT,
-		rttVar:      DefaultInitialRTT / 2,
-		maxAckDelay: DefaultMaxAckDelay,
+		pathID:          pathID,
+		pathEpoch:       pathEpoch,
+		direction:       dir,
+		sRTT:            DefaultInitialRTT,
+		rttVar:          DefaultInitialRTT / 2,
+		maxAckDelay:     DefaultMaxAckDelay,
+		packetThreshold: PacketLossThreshold,
 	}
 }
 
@@ -545,6 +562,12 @@ func (t *PathTracker) OnAckReceivedInto(ack protocol.PacketAck, now time.Time, o
 					hasHighest = true
 				} else if t.declaredLost.count > 0 && t.declaredLost.testAndClear(pn) {
 					t.spuriousCount++
+					// Adapt packet-reordering threshold per RFC 9002 §6.1.1 so minor
+					// Wi-Fi/ECMP UDP reordering does not keep causing false losses.
+					if t.packetThreshold < MaxPacketLossThreshold {
+						t.packetThreshold = min(t.packetThreshold+2, MaxPacketLossThreshold)
+					}
+					t.lossEWMA *= 0.85
 					outcome.SpuriousPackets = append(outcome.SpuriousPackets, pn)
 				}
 			}
@@ -575,6 +598,9 @@ func (t *PathTracker) OnAckReceivedInto(ack protocol.PacketAck, now time.Time, o
 				instBps := float64(t.rateWindowBytes*8) / elapsed.Seconds()
 				if t.deliveryRateBps == 0 {
 					t.deliveryRateBps = instBps
+				} else if instBps > t.deliveryRateBps {
+					// Track upward bandwidth probes and 5G surges rapidly.
+					t.deliveryRateBps = 0.50*t.deliveryRateBps + 0.50*instBps
 				} else {
 					t.deliveryRateBps = 0.75*t.deliveryRateBps + 0.25*instBps
 				}
@@ -669,6 +695,10 @@ func (t *PathTracker) detectLostLocked(now time.Time, out *[]SentPacket, lostByt
 	if limit > t.highestSent {
 		limit = t.highestSent
 	}
+	pktThresh := t.packetThreshold
+	if pktThresh < PacketLossThreshold {
+		pktThresh = PacketLossThreshold
+	}
 	// Because PNs are sent monotonically in time, once a live packet is neither
 	// packet-threshold-lost nor time-threshold-lost, no higher PN can be lost.
 	for pn := t.oldestPN; pn <= limit; pn++ {
@@ -676,7 +706,7 @@ func (t *PathTracker) detectLostLocked(now time.Time, out *[]SentPacket, lostByt
 		if !slot.active || slot.pkt.PacketNumber != pn {
 			continue
 		}
-		pktLost := (t.largestAcked >= pn+PacketLossThreshold) || !slot.pkt.SentAt.After(lostSendTime)
+		pktLost := (t.largestAcked >= pn+pktThresh) || !slot.pkt.SentAt.After(lostSendTime)
 		if !pktLost {
 			break
 		}

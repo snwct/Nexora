@@ -292,6 +292,18 @@ func ServerBootstrap(
 	matcher PeerMatcher,
 	cfg BootstrapConfig,
 ) (*BootstrapResult, error) {
+	return ServerBootstrapWithReader(conn, bufio.NewReaderSize(conn, 4*1024), matcher, cfg)
+}
+
+// ServerBootstrapWithReader performs ServerBootstrap using an already-created
+// bufio.Reader (allowing the listener to Peek and demux Native TCP path attaches
+// without revealing any plaintext protocol header).
+func ServerBootstrapWithReader(
+	conn net.Conn,
+	br *bufio.Reader,
+	matcher PeerMatcher,
+	cfg BootstrapConfig,
+) (*BootstrapResult, error) {
 	nowFn := cfg.NowFunc
 	if nowFn == nil {
 		nowFn = time.Now
@@ -307,7 +319,9 @@ func ServerBootstrap(
 	}
 	defer conn.SetDeadline(time.Time{})
 
-	br := bufio.NewReaderSize(conn, 4*1024)
+	if br == nil {
+		br = bufio.NewReaderSize(conn, 4*1024)
+	}
 	var ch [ClientHelloSize]byte
 	if _, err := io.ReadFull(br, ch[:]); err != nil {
 		return nil, err

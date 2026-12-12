@@ -66,6 +66,7 @@ type CarrierType uint8
 const (
 	CarrierNativeUDP   CarrierType = 1
 	CarrierTCPDegraded CarrierType = 2
+	CarrierNativeTCP   CarrierType = 3
 )
 
 func (c CarrierType) String() string {
@@ -74,6 +75,8 @@ func (c CarrierType) String() string {
 		return "native_udp"
 	case CarrierTCPDegraded:
 		return "tcp_degraded"
+	case CarrierNativeTCP:
+		return "native_tcp"
 	default:
 		return fmt.Sprintf("carrier(%d)", c)
 	}

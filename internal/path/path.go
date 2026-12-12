@@ -270,8 +270,11 @@ type Path struct {
 	LocalAddr  netip.AddrPort
 	RemoteAddr netip.AddrPort
 
-	stateAtom  atomic.Uint32
-	lastRxNs   atomic.Int64
+	stateAtom    atomic.Uint32
+	weightAtom   atomic.Uint32
+	priorityAtom atomic.Uint32
+	softCapAtom  atomic.Uint64
+	lastRxNs     atomic.Int64
 	lastTxNs   atomic.Int64
 	remoteAtom atomic.Pointer[netip.AddrPort]
 
@@ -307,6 +310,9 @@ type PathConfig struct {
 	WANName      string
 	AddrFamily   uint8
 	Carrier      protocol.CarrierType
+	Weight       uint32 // fixed-ratio scheduling weight (0 -> 1)
+	Priority     uint32 // WAN priority tier: smaller = higher priority (0 -> 1)
+	SoftCapBps   uint64 // optional per-direction capacity hint (bps) for tiered overflow detection
 	LocalAddr    netip.AddrPort
 	RemoteAddr   netip.AddrPort
 	NowFunc      func() time.Time
@@ -361,6 +367,13 @@ func NewPath(cfg PathConfig) *Path {
 		DownlinkCipher: down,
 	}
 	p.stateAtom.Store(uint32(StateDiscovered))
+	p.weightAtom.Store(cfg.Weight)
+	prio := cfg.Priority
+	if prio == 0 {
+		prio = 1
+	}
+	p.priorityAtom.Store(prio)
+	p.softCapAtom.Store(cfg.SoftCapBps)
 	p.lastRxNs.Store(now.UnixNano())
 	r := cfg.RemoteAddr
 	p.remoteAtom.Store(&r)
@@ -375,6 +388,36 @@ func (p *Path) setStateLocked(next State, now time.Time) {
 
 func (p *Path) State() State {
 	return State(p.stateAtom.Load())
+}
+
+func (p *Path) Weight() uint32 {
+	return p.weightAtom.Load()
+}
+
+func (p *Path) SetWeight(w uint32) {
+	p.weightAtom.Store(w)
+}
+
+func (p *Path) Priority() uint32 {
+	if pr := p.priorityAtom.Load(); pr > 0 {
+		return pr
+	}
+	return 1
+}
+
+func (p *Path) SetPriority(prio uint32) {
+	if prio == 0 {
+		prio = 1
+	}
+	p.priorityAtom.Store(prio)
+}
+
+func (p *Path) SoftCapBps() uint64 {
+	return p.softCapAtom.Load()
+}
+
+func (p *Path) SetSoftCapBps(bps uint64) {
+	p.softCapAtom.Store(bps)
 }
 
 func (p *Path) StateChangedAt() time.Time {

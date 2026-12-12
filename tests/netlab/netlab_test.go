@@ -18,6 +18,7 @@ import (
 	"github.com/nexora-net/nexora/internal/policy"
 	"github.com/nexora-net/nexora/internal/protocol"
 	"github.com/nexora-net/nexora/internal/recovery"
+	"github.com/nexora-net/nexora/internal/scheduler"
 	"github.com/nexora-net/nexora/internal/security"
 	"github.com/nexora-net/nexora/internal/session"
 )
@@ -673,5 +674,337 @@ func TestDeadPathPTOFailoverAndProactiveKeyRotation(t *testing.T) {
 	gwKE, _ := env.gw.Session.CurrentKeyMaterial()
 	if edgeKE != 1 || gwKE != 1 {
 		t.Fatalf("expected proactive 75%% MaxKeyAge rotation to advance both peers to KeyEpoch=1; edge=%d gw=%d", edgeKE, gwKE)
+	}
+}
+
+// Verifies that on dual fixed 70 Mbps paths (with unshaped per-WAN Gateway budget,
+// matching real production where Gateway discovers WAN bottlenecks dynamically),
+// a single bulk flow spreads across both paths, ramps up fast, achieves high
+// combined throughput, and keeps standing queuing delay controlled.
+func TestDualFixed70MFastRampAndLowQueueDelay(t *testing.T) {
+	now := time.Unix(1796900000, 0)
+	env := setupPair(t, []*linkSpec{
+		{id: 1, rateBps: 70_000_000, oneWay: 8 * time.Millisecond},
+		{id: 2, rateBps: 70_000_000, oneWay: 8 * time.Millisecond},
+	}, nil, now)
+	// Remove static per-WAN shaping on Gateway so CC + EAT must discover and
+	// balance the 70M + 70M bottlenecks on their own.
+	env.gw.Budgets.SetWANBudget(1, 500_000_000, 500_000_000, now)
+	env.gw.Budgets.SetWANBudget(2, 500_000_000, 500_000_000, now)
+
+	// Establish the flow from Edge -> Gateway first so return packets map to it.
+	_, _ = env.edge.SubmitIPPacket(makeIPv4TCPPacket("192.168.10.20", "198.51.100.7", 44000, 443, 1, 100), env.now)
+	for i := 0; i < 40; i++ {
+		env.step(1 * time.Millisecond)
+	}
+
+	// Single bulk downlink stream (Gateway -> Edge) for 1.0s warmup + 0.5s measure.
+	var seq uint32 = 1
+	for tick := 0; tick < 1000; tick++ {
+		for k := 0; k < 16; k++ {
+			pkt := makeIPv4TCPPacket("198.51.100.7", "192.168.10.20", 443, 44000, seq, 1200)
+			seq += 1200
+			_, _ = env.gw.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+
+	startDelivered := len(env.edgeDelivered)
+	var bytesDelivered int
+	for tick := 0; tick < 500; tick++ {
+		for k := 0; k < 16; k++ {
+			pkt := makeIPv4TCPPacket("198.51.100.7", "192.168.10.20", 443, 44000, seq, 1200)
+			seq += 1200
+			_, _ = env.gw.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+	for _, p := range env.edgeDelivered[startDelivered:] {
+		bytesDelivered += len(p)
+	}
+	mbps := float64(bytesDelivered*8) / 0.500 / 1e6
+	metrics := env.gw.PathSnapshots(env.now)
+	if len(metrics) != 2 {
+		t.Fatalf("expected 2 paths, got %d", len(metrics))
+	}
+	t.Logf("dual-70M single-flow downlink: %.1f Mbps | p1 srtt=%.1fms cwnd=%d | p2 srtt=%.1fms cwnd=%d",
+		mbps, metrics[0].SRTTMs, metrics[0].CwndBytes, metrics[1].SRTTMs, metrics[1].CwndBytes)
+
+	if mbps < 110.0 {
+		t.Fatalf("expected dual-70M single-flow downlink >= 110 Mbps, got %.1f Mbps", mbps)
+	}
+	for _, m := range metrics {
+		if m.SRTTMs > 85.0 {
+			t.Fatalf("path %d standing SRTT inflated excessively: %.1f ms (base RTT 16ms)", m.PathID, m.SRTTMs)
+		}
+	}
+}
+
+// Verifies heterogeneous aggregation with a stable 70 Mbps broadband link paired
+// with a volatile 5G link (150 Mbps -> 15 Mbps/70ms/1% loss -> 150 Mbps):
+//   - High combined throughput when 5G is fast
+//   - Stable broadband is never starved when 5G degrades severely
+//   - Fast bandwidth recovery once 5G returns to 150 Mbps
+func TestHeterogeneousStableBroadbandAndVolatile5G(t *testing.T) {
+	now := time.Unix(1796900000, 0)
+	env := setupPair(t, []*linkSpec{
+		{id: 1, rateBps: 70_000_000, oneWay: 8 * time.Millisecond},   // stable fixed broadband
+		{id: 2, rateBps: 150_000_000, oneWay: 12 * time.Millisecond}, // volatile 5G
+	}, nil, now)
+	env.gw.Budgets.SetWANBudget(1, 500_000_000, 500_000_000, now)
+	env.gw.Budgets.SetWANBudget(2, 500_000_000, 500_000_000, now)
+
+	_, _ = env.edge.SubmitIPPacket(makeIPv4TCPPacket("192.168.10.21", "198.51.100.8", 44001, 443, 1, 100), env.now)
+	for i := 0; i < 40; i++ {
+		env.step(1 * time.Millisecond)
+	}
+
+	var seq uint32 = 1
+	drive := func(ms int) float64 {
+		start := len(env.edgeDelivered)
+		for tick := 0; tick < ms; tick++ {
+			for k := 0; k < 28; k++ {
+				pkt := makeIPv4TCPPacket("198.51.100.8", "192.168.10.21", 443, 44001, seq, 1200)
+				seq += 1200
+				_, _ = env.gw.SubmitIPPacket(pkt, env.now)
+			}
+			env.step(1 * time.Millisecond)
+		}
+		var nbytes int
+		for _, p := range env.edgeDelivered[start:] {
+			nbytes += len(p)
+		}
+		return float64(nbytes*8) / (float64(ms) / 1000.0) / 1e6
+	}
+
+	// Phase 1: 70M broadband + 150M 5G.
+	_ = drive(1000)
+	p1Mbps := drive(500)
+
+	// Phase 2: 5G collapses to 15 Mbps, 70ms RTT, 1% loss.
+	env.downLinks[2].rateBps = 15_000_000
+	env.downLinks[2].oneWay = 35 * time.Millisecond
+	env.downLinks[2].lossRate = 0.01
+	env.upLinks[2].oneWay = 35 * time.Millisecond
+	_ = drive(800)
+	p2Mbps := drive(500)
+
+	// Phase 3: 5G recovers back to 150 Mbps, 24ms RTT, 0% loss.
+	env.downLinks[2].rateBps = 150_000_000
+	env.downLinks[2].oneWay = 12 * time.Millisecond
+	env.downLinks[2].lossRate = 0
+	env.upLinks[2].oneWay = 12 * time.Millisecond
+	_ = drive(1800)
+	p3Mbps := drive(500)
+
+	t.Logf("heterogeneous 70M+5G single-flow: phase1(70+150)=%.1f Mbps | phase2(70+15@70ms)=%.1f Mbps | phase3(recovered)=%.1f Mbps",
+		p1Mbps, p2Mbps, p3Mbps)
+
+	if p1Mbps < 140.0 {
+		t.Fatalf("phase 1 (70M + 150M) expected >= 140 Mbps, got %.1f Mbps", p1Mbps)
+	}
+	if p2Mbps < 55.0 {
+		t.Fatalf("phase 2 (70M stable + degraded 15M 5G) starved stable link: got %.1f Mbps", p2Mbps)
+	}
+	if p3Mbps < 115.0 {
+		t.Fatalf("phase 3 (5G recovered to 150M) failed to probe back up: got %.1f Mbps", p3Mbps)
+	}
+}
+
+// Verifies that ScheduleModeWeighted maintains a fixed 2:1 proportional byte split
+// across two stable links (100 Mbps @ 8ms + 50 Mbps @ 25ms) even under medium load
+// where a 17ms one-way RTT delta would otherwise bias EAT toward Path 1, and still
+// aggregates well beyond the single-link ceiling at full saturation.
+func TestWeightedFixedRatioDualPathAggregation(t *testing.T) {
+	now := time.Unix(1796900000, 0)
+	env := setupPair(t, []*linkSpec{
+		{id: 1, rateBps: 100_000_000, oneWay: 8 * time.Millisecond},
+		{id: 2, rateBps: 50_000_000, oneWay: 25 * time.Millisecond},
+	}, nil, now)
+	env.edge.SetScheduleConfig(scheduler.ScheduleModeWeighted, map[uint32]uint32{1: 100, 2: 50})
+	env.gw.SetScheduleConfig(scheduler.ScheduleModeWeighted, map[uint32]uint32{1: 100, 2: 50})
+
+	// Phase 1: Medium load (~24 Mbps single flow, well below Path 1's 100 Mbps cap).
+	// Fixed-ratio weighted mode must still distribute packets ~2:1 despite 34ms RTT delta.
+	var seq uint32 = 1
+	p1Start := env.pathDataTxCount[1]
+	p2Start := env.pathDataTxCount[2]
+	for tick := 0; tick < 500; tick++ {
+		// 2.5 packets/ms * 1200B * 8 = 24 Mbps
+		nPkts := 2
+		if tick%2 == 0 {
+			nPkts = 3
+		}
+		for k := 0; k < nPkts; k++ {
+			pkt := makeIPv4TCPPacket("192.168.10.20", "198.51.100.7", 44100, 443, seq, 1200)
+			seq += 1200
+			_, _ = env.edge.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+	d1 := env.pathDataTxCount[1] - p1Start
+	d2 := env.pathDataTxCount[2] - p2Start
+	if d1+d2 < 500 {
+		t.Fatalf("phase 1 expected >= 500 data packets, got p1=%d p2=%d", d1, d2)
+	}
+	share1 := float64(d1) / float64(d1+d2)
+	t.Logf("weighted 100M+50M medium load split: p1=%d p2=%d (p1=%.1f%%)", d1, d2, share1*100)
+	if share1 < 0.62 || share1 > 0.72 {
+		t.Fatalf("weighted 2:1 medium load expected p1 share in [62%%, 72%%], got %.1f%% (p1=%d p2=%d)", share1*100, d1, d2)
+	}
+
+	// Phase 2: Full saturation (warmup 0.8s + measure 0.5s).
+	for tick := 0; tick < 800; tick++ {
+		for k := 0; k < 20; k++ {
+			pkt := makeIPv4TCPPacket("192.168.10.20", "198.51.100.7", 44100, 443, seq, 1200)
+			seq += 1200
+			_, _ = env.edge.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+	satStartDelivered := len(env.gwDelivered)
+	satP1Start := env.pathDataTxCount[1]
+	satP2Start := env.pathDataTxCount[2]
+	for tick := 0; tick < 500; tick++ {
+		for k := 0; k < 20; k++ {
+			pkt := makeIPv4TCPPacket("192.168.10.20", "198.51.100.7", 44100, 443, seq, 1200)
+			seq += 1200
+			_, _ = env.edge.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+	var bytesDelivered int
+	for _, p := range env.gwDelivered[satStartDelivered:] {
+		bytesDelivered += len(p)
+	}
+	satMbps := float64(bytesDelivered*8) / 0.500 / 1e6
+	sd1 := env.pathDataTxCount[1] - satP1Start
+	sd2 := env.pathDataTxCount[2] - satP2Start
+	satShare1 := float64(sd1) / float64(sd1+sd2)
+	t.Logf("weighted 100M+50M saturation: %.1f Mbps | p1=%d p2=%d (p1=%.1f%%)", satMbps, sd1, sd2, satShare1*100)
+	if satMbps < 115.0 {
+		t.Fatalf("weighted 100M+50M saturation expected >= 115 Mbps, got %.1f Mbps", satMbps)
+	}
+	if satShare1 < 0.60 || satShare1 > 0.74 {
+		t.Fatalf("weighted 2:1 saturation expected p1 share in [60%%, 74%%], got %.1f%%", satShare1*100)
+	}
+}
+
+// Verifies tiered WAN priority with saturation overflow: two primary 70M broadband
+// links (Priority 1, weighted 1:1) carry ~100% of medium-load traffic with zero leak
+// onto the secondary 100M CPE link (Priority 2), then smoothly overflow excess bulk
+// traffic onto Priority 2 when Priority 1 saturates, and fail over 100% on outage.
+func TestPriorityTieredBroadbandPlusVolatile5GCPE(t *testing.T) {
+	now := time.Unix(1796900000, 0)
+	env := setupPair(t, []*linkSpec{
+		{id: 1, rateBps: 70_000_000, oneWay: 7 * time.Millisecond},
+		{id: 2, rateBps: 70_000_000, oneWay: 7 * time.Millisecond},
+		{id: 3, rateBps: 100_000_000, oneWay: 20 * time.Millisecond},
+	}, nil, now)
+
+	// Configure Priority 1 (1:1 weighted, 70M soft-cap) on paths 1 & 2, Priority 2 on path 3 (CPE).
+	for _, p := range env.edge.Paths.List() {
+		if p.WANID == 3 {
+			p.SetPriority(2)
+			p.SetSoftCapBps(100_000_000)
+			p.SetWeight(100)
+		} else {
+			p.SetPriority(1)
+			p.SetSoftCapBps(70_000_000)
+			p.SetWeight(70)
+		}
+	}
+	env.edge.SetScheduleConfig(scheduler.ScheduleModeWeighted, nil)
+	env.edge.SetPriorityConfig(scheduler.PriorityPolicyOverflow, nil, 0.85)
+
+	// Phase 1: Warm up initial UDP slow-start cwnd (100ms), then measure 500ms of
+	// steady medium load (~48 Mbps) — must stay strictly on Priority 1 (50/50), 0 packets on CPE!
+	var seq uint32 = 1
+	for tick := 0; tick < 100; tick++ {
+		for k := 0; k < 5; k++ {
+			pkt := makeIPv4TCPPacket("192.168.10.20", "198.51.100.7", 44200, 443, seq, 1200)
+			seq += 1200
+			_, _ = env.edge.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+	p1s, p2s, p3s := env.pathDataTxCount[1], env.pathDataTxCount[2], env.pathDataTxCount[3]
+	for tick := 0; tick < 500; tick++ {
+		for k := 0; k < 5; k++ {
+			pkt := makeIPv4TCPPacket("192.168.10.20", "198.51.100.7", 44200, 443, seq, 1200)
+			seq += 1200
+			_, _ = env.edge.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+	d1 := env.pathDataTxCount[1] - p1s
+	d2 := env.pathDataTxCount[2] - p2s
+	d3 := env.pathDataTxCount[3] - p3s
+	t.Logf("priority phase 1 (48M medium load): p1=%d p2=%d cpe=%d", d1, d2, d3)
+	if d3 != 0 {
+		t.Fatalf("phase 1 medium load leaked traffic onto Priority-2 CPE: p1=%d p2=%d cpe=%d", d1, d2, d3)
+	}
+	if d1+d2 < 1000 {
+		t.Fatalf("phase 1 expected >= 1000 packets on primary links, got p1=%d p2=%d", d1, d2)
+	}
+	p1Share := float64(d1) / float64(d1+d2)
+	if p1Share < 0.45 || p1Share > 0.55 {
+		t.Fatalf("phase 1 expected primary 1:1 balance, got p1=%.1f%% (p1=%d p2=%d)", p1Share*100, d1, d2)
+	}
+
+	// Phase 2: Full saturation (~210 Mbps offered) — primary runs full and excess spills onto CPE!
+	for tick := 0; tick < 600; tick++ {
+		for k := 0; k < 24; k++ {
+			pkt := makeIPv4TCPPacket("192.168.10.20", "198.51.100.7", 44200, 443, seq, 1200)
+			seq += 1200
+			_, _ = env.edge.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+	satStartDel := len(env.gwDelivered)
+	sp1, sp2, sp3 := env.pathDataTxCount[1], env.pathDataTxCount[2], env.pathDataTxCount[3]
+	for tick := 0; tick < 500; tick++ {
+		for k := 0; k < 24; k++ {
+			pkt := makeIPv4TCPPacket("192.168.10.20", "198.51.100.7", 44200, 443, seq, 1200)
+			seq += 1200
+			_, _ = env.edge.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+	var satBytes int
+	for _, p := range env.gwDelivered[satStartDel:] {
+		satBytes += len(p)
+	}
+	satMbps := float64(satBytes*8) / 0.500 / 1e6
+	sd1 := env.pathDataTxCount[1] - sp1
+	sd2 := env.pathDataTxCount[2] - sp2
+	sd3 := env.pathDataTxCount[3] - sp3
+	t.Logf("priority phase 2 (saturation): %.1f Mbps | p1=%d p2=%d cpe=%d", satMbps, sd1, sd2, sd3)
+	if satMbps < 150.0 {
+		t.Fatalf("phase 2 saturation expected >= 150 Mbps with CPE overflow, got %.1f Mbps", satMbps)
+	}
+	if sd3 < 500 {
+		t.Fatalf("phase 2 expected significant overflow onto CPE path 3, got cpe=%d", sd3)
+	}
+
+	// Phase 3: Both primary paths go offline — CPE takes over 100%.
+	for _, pid := range []uint32{1, 2} {
+		if p, ok := env.edge.Paths.Get(pid); ok {
+			_ = p.Transition(path.StateFailed, "simulated_outage", env.now)
+		}
+	}
+	fp3 := env.pathDataTxCount[3]
+	fDelStart := len(env.gwDelivered)
+	for tick := 0; tick < 200; tick++ {
+		for k := 0; k < 4; k++ {
+			pkt := makeIPv4TCPPacket("192.168.10.20", "198.51.100.7", 44200, 443, seq, 1200)
+			seq += 1200
+			_, _ = env.edge.SubmitIPPacket(pkt, env.now)
+		}
+		env.step(1 * time.Millisecond)
+	}
+	if env.pathDataTxCount[3]-fp3 < 300 || len(env.gwDelivered)-fDelStart < 200 {
+		t.Fatalf("phase 3 expected CPE failover delivery, cpe_tx=%d delivered=%d",
+			env.pathDataTxCount[3]-fp3, len(env.gwDelivered)-fDelStart)
 	}
 }

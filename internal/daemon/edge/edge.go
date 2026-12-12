@@ -33,6 +33,7 @@ import (
 	"github.com/nexora-net/nexora/internal/session"
 	"github.com/nexora-net/nexora/internal/sni"
 	"github.com/nexora-net/nexora/internal/telemetry"
+	"github.com/nexora-net/nexora/internal/transport/nativetcp"
 	"github.com/nexora-net/nexora/internal/transport/nativeudp"
 	"github.com/nexora-net/nexora/internal/transport/tcpfallback"
 )
@@ -61,6 +62,7 @@ type EdgeDaemon struct {
 	tunMap         atomic.Pointer[map[uint32]*linux.TUN]
 	mgmtEndpoints  map[string]*remotemgmt.Endpoint
 	sockets        map[edgeSocketKey]*nativeudp.Conn
+	tcpPaths       map[edgeSocketKey]*nativetcp.PathConn
 	tuns           map[uint32]*linux.TUN
 	fallback       map[string]*tcpfallback.Carrier
 	resolvedGWIPs  map[string][]netip.Addr
@@ -106,6 +108,7 @@ func NewEdgeDaemon(cfg *config.Config) (*EdgeDaemon, error) {
 		nodes:          make(map[string]*engine.Node),
 		mgmtEndpoints:  make(map[string]*remotemgmt.Endpoint),
 		sockets:        make(map[edgeSocketKey]*nativeudp.Conn),
+		tcpPaths:       make(map[edgeSocketKey]*nativetcp.PathConn),
 		tuns:           make(map[uint32]*linux.TUN),
 		fallback:       make(map[string]*tcpfallback.Carrier),
 		resolvedGWIPs:  make(map[string][]netip.Addr),
@@ -114,6 +117,7 @@ func NewEdgeDaemon(cfg *config.Config) (*EdgeDaemon, error) {
 		nftPending:     make(map[string]map[netip.Addr]uint32),
 		nftNotify:      make(chan struct{}, 1),
 	}
+	d.updateDeviceExcludedIfaces(cfg)
 	emptyEg := make(map[uint32]*engine.Node)
 	d.egressNodeMap.Store(&emptyEg)
 	emptyTun := make(map[uint32]*linux.TUN)
@@ -545,7 +549,7 @@ func (d *EdgeDaemon) Run(ctx context.Context) error {
 
 	stopAll := func() {
 		cancel()
-		shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer shutCancel()
 		_ = d.apiSrv.Shutdown(shutCtx)
 		d.closeAllSockets()
@@ -618,6 +622,21 @@ func (d *EdgeDaemon) Run(ctx context.Context) error {
 
 	maintTick := time.NewTicker(25 * time.Millisecond)
 	defer maintTick.Stop()
+	pacingTimer := time.NewTimer(time.Hour)
+	if !pacingTimer.Stop() {
+		select {
+		case <-pacingTimer.C:
+		default:
+		}
+	}
+	defer pacingTimer.Stop()
+	pacingArmed := false
+	armPacing := func(need bool) {
+		if need && !pacingArmed {
+			pacingTimer.Reset(1 * time.Millisecond)
+			pacingArmed = true
+		}
+	}
 	txBuf := make([]engine.OutboundDatagram, 0, 256)
 	for {
 		select {
@@ -625,9 +644,18 @@ func (d *EdgeDaemon) Run(ctx context.Context) error {
 			stopAll()
 			return nil
 		case <-d.txWake:
-			txBuf = d.drainAllNodesTx(time.Now(), txBuf)
+			var hasPending bool
+			txBuf, hasPending = d.drainAllNodesTx(time.Now(), txBuf)
+			armPacing(hasPending)
+		case <-pacingTimer.C:
+			pacingArmed = false
+			var hasPending bool
+			txBuf, hasPending = d.drainAllNodesTx(time.Now(), txBuf)
+			armPacing(hasPending)
 		case now := <-maintTick.C:
-			txBuf = d.stepAllNodes(now, txBuf)
+			var hasPending bool
+			txBuf, hasPending = d.stepAllNodes(now, txBuf)
+			armPacing(hasPending)
 		}
 	}
 }
@@ -684,12 +712,44 @@ func (d *EdgeDaemon) cleanupLinuxNetworking() {
 	d.tunMap.Store(&emptyTun)
 	d.mu.Unlock()
 
-	if plan != nil {
-		_ = linux.Rollback(*plan)
-	}
 	for _, t := range tuns {
 		_ = t.Close()
 	}
+	if plan != nil {
+		_ = linux.Rollback(*plan)
+	}
+}
+
+func (d *EdgeDaemon) updateDeviceExcludedIfaces(cfg *config.Config) {
+	if d.devices == nil || cfg == nil {
+		return
+	}
+	excl := make([]string, 0, len(cfg.WANs)+len(cfg.Egresses))
+	for _, w := range cfg.WANs {
+		if w.Interface != "" {
+			excl = append(excl, w.Interface)
+		}
+	}
+	for _, eg := range cfg.Egresses {
+		if eg.TUNName != "" {
+			excl = append(excl, eg.TUNName)
+		}
+	}
+	d.devices.SetExcludedInterfaces(excl)
+}
+
+func isIPv6LinkLocalOrMulticast(pkt []byte) bool {
+	if len(pkt) < 40 || (pkt[0]>>4) != 6 {
+		return false
+	}
+	// Source fe80::/10 or destination ff00::/8 / fe80::/10 are local-link noise.
+	if pkt[8] == 0xfe && (pkt[9]&0xc0) == 0x80 {
+		return true
+	}
+	if pkt[24] == 0xff || (pkt[24] == 0xfe && (pkt[25]&0xc0) == 0x80) {
+		return true
+	}
+	return false
 }
 
 func (d *EdgeDaemon) readTUNLoop(egressID uint32, tun *linux.TUN) {
@@ -702,6 +762,10 @@ func (d *EdgeDaemon) readTUNLoop(egressID uint32, tun *linux.TUN) {
 			return
 		}
 		pkt := buf[engine.PacketBufHeadroom : engine.PacketBufHeadroom+n]
+		if isIPv6LinkLocalOrMulticast(pkt) {
+			engine.ReleasePacketBuf(bp)
+			continue
+		}
 		now := time.Now()
 		if d.sniRouter != nil {
 			d.sniRouter.ObserveL3Packet(pkt, now)
@@ -848,9 +912,10 @@ func (d *EdgeDaemon) connectGateway(ctx context.Context, gw config.GatewayConfig
 		return false, err
 	}
 
+	useNativeTCP := strings.EqualFold(strings.TrimSpace(gw.TransportMode), "tcp")
 	supCaps := protocol.AllSupportedCapsV1
 	optCaps := protocol.DefaultOptionalCaps
-	if !gw.AllowTCPFallback {
+	if !gw.AllowTCPFallback || useNativeTCP {
 		supCaps &^= protocol.CapTCPFallback
 		optCaps &^= protocol.CapTCPFallback
 	}
@@ -891,12 +956,12 @@ func (d *EdgeDaemon) connectGateway(ctx context.Context, gw config.GatewayConfig
 	}
 	_ = conn.SetDeadline(time.Time{})
 
-	keepFallback := gw.AllowTCPFallback && (boot.NegotiatedCaps&protocol.CapTCPFallback) != 0
+	keepFallback := !useNativeTCP && gw.AllowTCPFallback && (boot.NegotiatedCaps&protocol.CapTCPFallback) != 0
 	var fbCarrier *tcpfallback.Carrier
 	if keepFallback {
 		fbCarrier = tcpfallback.NewCarrier(conn, boot.Reader, boot.Sender, boot.Receiver)
 	} else {
-		// Bootstrap TCP is closed immediately; UDP paths run independently (§4.2).
+		// Bootstrap TCP is closed immediately; data paths run independently (§4.2).
 		_ = conn.Close()
 	}
 
@@ -916,15 +981,20 @@ func (d *EdgeDaemon) connectGateway(ctx context.Context, gw config.GatewayConfig
 		originEdgeID = cfg.Identity.KeyRef
 	}
 	node := engine.NewNode(engine.NodeConfig{
-		Role:        engine.RoleEdge,
-		LocalNodeID: originEdgeID,
-		Session:     sess,
-		Policy:      d.policyEng,
-		Devices:     d.devices,
-		Budgets:     d.budgets,
-		Recovery:    cfg.RecoveryPolicy(),
-		Telemetry:   d.telemetry,
-		OnTxReady:   d.signalTxWake,
+		Role:         engine.RoleEdge,
+		LocalNodeID:  originEdgeID,
+		Session:      sess,
+		Policy:       d.policyEng,
+		Devices:      d.devices,
+		Budgets:      d.budgets,
+		Recovery:        cfg.RecoveryPolicy(),
+		ScheduleMode:    cfg.ScheduleMode(),
+		PriorityPolicy:  cfg.PriorityPolicy(),
+		WANWeights:      cfg.Scheduler.WANWeights,
+		WANPriorities:   cfg.Scheduler.WANPriorities,
+		OverflowUtilPct: cfg.Scheduler.OverflowUtilPct,
+		Telemetry:       d.telemetry,
+		OnTxReady:    d.signalTxWake,
 	})
 
 	mgmtEP := remotemgmt.NewEndpoint(sess, nil)
@@ -973,17 +1043,163 @@ func (d *EdgeDaemon) connectGateway(ctx context.Context, gw config.GatewayConfig
 					_ = c.Close()
 					delete(d.sockets, k)
 				}
+				if tc, ok := d.tcpPaths[k]; ok {
+					_ = tc.Close()
+					delete(d.tcpPaths, k)
+				}
 			}
 			d.mu.Unlock()
 		})
 	}
 	defer closeLocalResources()
 
+	type wanPathHandle struct {
+		wan       config.WANConfig
+		pathID    uint32
+		epoch     uint32
+		af        uint8
+		remoteEP  netip.AddrPort
+		uconn     *nativeudp.Conn
+		tconn     *nativetcp.PathConn
+		path      *path.Path
+		failedAt  time.Time
+		retryWait time.Duration
+	}
+	var wanHandles []*wanPathHandle
+
+	attachTCPPath := func(wh *wanPathHandle) error {
+		netw := "tcp4"
+		if wh.af == 6 {
+			netw = "tcp6"
+		}
+		dialCfg := nativetcp.DialConfig{
+			Network:    netw,
+			LocalAddr:  wh.wan.NormalizedLocalBindAddr(),
+			RemoteAddr: bootAddr.String(),
+		}
+		if cfg.Platform.EnableLinuxNet {
+			dialCfg.Device = wh.wan.Interface
+			dialCfg.Mark = wh.wan.Mark
+		}
+		rawConn, err := nativetcp.Dial(pathCtx, dialCfg)
+		if err != nil {
+			return err
+		}
+		ke, secret := sess.CurrentKeyMaterial()
+		att, err := security.ClientTCPAttach(rawConn, security.TCPAttachParams{
+			SessionID:      sess.ID,
+			SessionEpoch:   sess.Epoch,
+			KeyEpoch:       ke,
+			EpochSecret:    secret,
+			PathID:         wh.pathID,
+			PathEpoch:      wh.epoch,
+			WANID:           wh.wan.ID,
+			AddrFamily:      wh.af,
+			Priority:        uint8(wh.wan.EffectivePriority()),
+			DownlinkWeight:  wh.wan.EffectiveDownlinkWeight(),
+			DownlinkCapKbps: wh.wan.DownlinkCapKbps(),
+		}, time.Now)
+		if err != nil {
+			_ = rawConn.Close()
+			return err
+		}
+		now := time.Now()
+		np := path.NewPath(path.PathConfig{
+			SessionID:    sess.ID,
+			SessionEpoch: sess.Epoch,
+			KeyEpoch:     ke,
+			EpochSecret:  secret,
+			ID:           wh.pathID,
+			Epoch:        wh.epoch,
+			WANID:        wh.wan.ID,
+			WANName:      wh.wan.Name,
+			AddrFamily:   wh.af,
+			Carrier:      protocol.CarrierNativeTCP,
+			Weight:       wh.wan.EffectiveUplinkWeight(),
+			Priority:     wh.wan.EffectivePriority(),
+			SoftCapBps:   wh.wan.UplinkBps,
+			LocalAddr:    netip.AddrPort{},
+			RemoteAddr:   bootAddr,
+		})
+		np.MarkVerified()
+		_ = np.Transition(path.StateValidating, "", now)
+		_ = np.Transition(path.StateWarmup, "", now)
+		_ = np.Transition(path.StateActive, "", now)
+
+		var pc *nativetcp.PathConn
+		pc = nativetcp.NewPathConn(rawConn, att.Reader, att.Sender, att.Receiver, d.signalTxWake, func(_ error) {
+			_ = np.Transition(path.StateFailed, "native_tcp_io_error", time.Now())
+		})
+		if err := node.AddPath(np, wh.wan.BottleneckGroup, wh.wan.Independent); err != nil {
+			_ = pc.Close()
+			return err
+		}
+		node.SetPathExternalMetrics(wh.pathID, func(now time.Time, wireBytes int) engine.ExternalPathMetrics {
+			m := pc.Metrics(now, wireBytes)
+			return engine.ExternalPathMetrics{
+				SRTT:            m.SRTT,
+				RTTVar:          m.RTTVar,
+				MinRTT:          m.MinRTT,
+				OneWayDelay:     m.OneWayDelay,
+				DeliveryRateBps: m.DeliveryRateBps,
+				PacingRateBps:   m.PacingRateBps,
+				LossRate:        m.LossRate,
+				CwndBytes:       m.CwndBytes,
+				InFlightBytes:   m.InFlightBytes,
+				CanSend:         m.CanSend,
+			}
+		}, pc.ObserveAppRTT)
+
+		skey := edgeSocketKey{gatewayID: gw.ID, pathID: wh.pathID}
+		d.mu.Lock()
+		oldConn := d.tcpPaths[skey]
+		d.tcpPaths[skey] = pc
+		d.mu.Unlock()
+		if oldConn != nil && oldConn != pc {
+			_ = oldConn.Close()
+		}
+		wh.tconn = pc
+		wh.path = np
+
+		localWG.Add(1)
+		go func(c *nativetcp.PathConn, p *path.Path) {
+			defer localWG.Done()
+			d.readNativeTCPLoop(pathCtx, gw.ID, node, p, c)
+		}(pc, np)
+		return nil
+	}
+
 	var pathID uint32 = 1
 	for _, w := range cfg.WANs {
 		if !w.Enabled {
 			continue
 		}
+		pid := pathID
+		pathID++
+		if useNativeTCP {
+			af := uint8(4)
+			if bootAddr.Addr().Is6() {
+				af = 6
+			}
+			skey := edgeSocketKey{gatewayID: gw.ID, pathID: pid}
+			openedKeys = append(openedKeys, skey)
+			wh := &wanPathHandle{
+				wan:       w,
+				pathID:    pid,
+				epoch:     1,
+				af:        af,
+				remoteEP:  bootAddr,
+				retryWait: 3 * time.Second,
+			}
+			wanHandles = append(wanHandles, wh)
+			if err := attachTCPPath(wh); err != nil {
+				d.telemetry.RecordEvent("warn", "path", fmt.Sprintf("wan %s native_tcp attach failed: %v", w.Name, err), time.Now())
+			} else {
+				d.telemetry.RecordEvent("info", "path", fmt.Sprintf("wan %s native_tcp path %d attached (epoch=1)", w.Name, pid), time.Now())
+			}
+			continue
+		}
+
 		// Select per-WAN family-matched Gateway UDP endpoint (M-13).
 		wHasV4, wHasV6 := w.PrefersAddrFamilies()
 		ep := remoteAP
@@ -1014,8 +1230,6 @@ func (d *EdgeDaemon) connectGateway(ctx context.Context, gw config.GatewayConfig
 			d.telemetry.RecordEvent("warn", "path", fmt.Sprintf("wan %s socket bind failed: %v", w.Name, err), time.Now())
 			continue
 		}
-		pid := pathID
-		pathID++
 		ke, secret := sess.CurrentKeyMaterial()
 		p := path.NewPath(path.PathConfig{
 			SessionID:    sess.ID,
@@ -1028,6 +1242,9 @@ func (d *EdgeDaemon) connectGateway(ctx context.Context, gw config.GatewayConfig
 			WANName:      w.Name,
 			AddrFamily:   af,
 			Carrier:      protocol.CarrierNativeUDP,
+			Weight:       w.EffectiveUplinkWeight(),
+			Priority:     w.EffectivePriority(),
+			SoftCapBps:   w.UplinkBps,
 			LocalAddr:    uconn.LocalAddrPort(),
 			RemoteAddr:   ep,
 		})
@@ -1039,6 +1256,17 @@ func (d *EdgeDaemon) connectGateway(ctx context.Context, gw config.GatewayConfig
 		d.sockets[skey] = uconn
 		d.mu.Unlock()
 		openedKeys = append(openedKeys, skey)
+
+		wanHandles = append(wanHandles, &wanPathHandle{
+			wan:       w,
+			pathID:    pid,
+			epoch:     1,
+			af:        af,
+			remoteEP:  ep,
+			uconn:     uconn,
+			path:      p,
+			retryWait: 5 * time.Second,
+		})
 
 		d.sendInitialPathJoin(node, p, uconn, w.ID)
 
@@ -1084,7 +1312,9 @@ func (d *EdgeDaemon) connectGateway(ctx context.Context, gw config.GatewayConfig
 		}()
 	}
 
-	// Monitor session state so Edge automatically reconnects when Session transitions to CLOSED.
+	// Monitor session state so Edge automatically reconnects when Session transitions to CLOSED,
+	// and automatically revives FAILED native UDP WAN paths with incremented PathEpoch so a
+	// transient WAN/Wi-Fi hiccup never traps the session permanently on tcp-degraded.
 	// Always close sockets & fbCarrier BEFORE localWG.Wait() to prevent shutdown deadlocks (C-3).
 	watch := time.NewTicker(500 * time.Millisecond)
 	defer watch.Stop()
@@ -1094,12 +1324,97 @@ func (d *EdgeDaemon) connectGateway(ctx context.Context, gw config.GatewayConfig
 			closeLocalResources()
 			localWG.Wait()
 			return true, nil
-		case <-watch.C:
+		case now := <-watch.C:
 			if sess.State() == session.StateClosed {
 				pathCancel()
 				closeLocalResources()
 				localWG.Wait()
 				return true, errors.New("session closed")
+			}
+			for _, wh := range wanHandles {
+				if useNativeTCP {
+					needsReconnect := wh.path == nil || wh.path.State() == path.StateFailed || (wh.tconn != nil && (wh.tconn.Closed() || wh.tconn.NeedsRekey(now)))
+					if !needsReconnect {
+						wh.failedAt = time.Time{}
+						wh.retryWait = 3 * time.Second
+						continue
+					}
+					if wh.tconn != nil && !wh.tconn.Closed() && wh.tconn.NeedsRekey(now) {
+						// Proactive seamless rekey before 30m/16GiB TCP record limit.
+						wh.epoch++
+						if err := attachTCPPath(wh); err != nil {
+							d.telemetry.RecordEvent("warn", "path", fmt.Sprintf("rekey native_tcp path %d failed: %v", wh.pathID, err), now)
+						} else {
+							d.telemetry.RecordEvent("info", "path", fmt.Sprintf("rekeyed native_tcp path %d (wan=%s epoch=%d)", wh.pathID, wh.wan.Name, wh.epoch), now)
+						}
+						continue
+					}
+					if wh.failedAt.IsZero() {
+						wh.failedAt = now
+						continue
+					}
+					if now.Sub(wh.failedAt) < wh.retryWait {
+						continue
+					}
+					wh.epoch++
+					wh.failedAt = now
+					if err := attachTCPPath(wh); err != nil {
+						if wh.retryWait < 20*time.Second {
+							wh.retryWait *= 2
+						}
+						d.telemetry.RecordEvent("warn", "path", fmt.Sprintf("reviving native_tcp path %d (wan=%s epoch=%d) failed: %v", wh.pathID, wh.wan.Name, wh.epoch, err), now)
+					} else {
+						wh.failedAt = time.Time{}
+						wh.retryWait = 3 * time.Second
+						d.telemetry.RecordEvent("info", "path", fmt.Sprintf("revived native_tcp path %d (wan=%s epoch=%d)", wh.pathID, wh.wan.Name, wh.epoch), now)
+					}
+					continue
+				}
+				st := wh.path.State()
+				if st == path.StateActive || st == path.StateWarmup {
+					wh.failedAt = time.Time{}
+					wh.retryWait = 5 * time.Second
+					continue
+				}
+				if st != path.StateFailed {
+					continue
+				}
+				if wh.failedAt.IsZero() {
+					wh.failedAt = now
+					continue
+				}
+				if now.Sub(wh.failedAt) < wh.retryWait {
+					continue
+				}
+				wh.epoch++
+				ke, secret := sess.CurrentKeyMaterial()
+				np := path.NewPath(path.PathConfig{
+					SessionID:    sess.ID,
+					SessionEpoch: sess.Epoch,
+					KeyEpoch:     ke,
+					EpochSecret:  secret,
+					ID:           wh.pathID,
+					Epoch:        wh.epoch,
+					WANID:        wh.wan.ID,
+					WANName:      wh.wan.Name,
+					AddrFamily:   wh.af,
+					Carrier:      protocol.CarrierNativeUDP,
+					Weight:       wh.wan.EffectiveUplinkWeight(),
+					Priority:     wh.wan.EffectivePriority(),
+					SoftCapBps:   wh.wan.UplinkBps,
+					LocalAddr:    wh.uconn.LocalAddrPort(),
+					RemoteAddr:   wh.remoteEP,
+				})
+				np.MarkVerified()
+				if err := node.AddPath(np, wh.wan.BottleneckGroup, wh.wan.Independent); err == nil {
+					wh.path = np
+					wh.failedAt = time.Time{}
+					if wh.retryWait < 30*time.Second {
+						wh.retryWait *= 2
+					}
+					d.sendInitialPathJoin(node, np, wh.uconn, wh.wan.ID)
+					d.telemetry.RecordEvent("info", "path", fmt.Sprintf("reviving failed path %d (wan=%s epoch=%d)", wh.pathID, wh.wan.Name, wh.epoch), now)
+				}
 			}
 		}
 	}
@@ -1131,17 +1446,65 @@ func (d *EdgeDaemon) sendInitialPathJoin(node *engine.Node, p *path.Path, c *nat
 func (d *EdgeDaemon) readUDPLoop(ctx context.Context, gwID string, node *engine.Node, c *nativeudp.Conn) {
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
-	buf := make([]byte, 2048)
+	const rxBatchSize = 32
+	slab := make([]byte, rxBatchSize*2048)
+	var batch [rxBatchSize]nativeudp.BatchReadPacket
+	for i := range batch {
+		batch[i].Buf = slab[i*2048 : (i+1)*2048]
+	}
 	var res engine.InboundResult
+	immOut := make([]engine.OutboundDatagram, 0, 16)
 	for {
-		n, addr, err := c.ReadFrom(buf)
+		cnt, err := c.ReadBatch(batch[:])
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
 			continue
 		}
-		node.HandleInboundDatagramInto(addr, buf[:n], time.Now(), &res)
+		now := time.Now()
+		immOut = immOut[:0]
+		for i := 0; i < cnt; i++ {
+			pkt := &batch[i]
+			if pkt.N <= 0 {
+				continue
+			}
+			node.HandleInboundDatagramInto(pkt.Addr, pkt.Buf[:pkt.N], now, &res)
+			if len(res.DeliverIP) > 0 {
+				d.deliverToTUNs(res.DeliverIP)
+			}
+			if len(res.ImmediateOut) > 0 {
+				immOut = append(immOut, res.ImmediateOut...)
+			}
+		}
+		if len(immOut) > 0 {
+			d.sendDatagrams(gwID, immOut)
+		}
+	}
+}
+
+func (d *EdgeDaemon) readNativeTCPLoop(ctx context.Context, gwID string, node *engine.Node, p *path.Path, c *nativetcp.PathConn) {
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	defer func() {
+		_ = p.Transition(path.StateFailed, "native_tcp_closed", time.Now())
+		_ = c.Close()
+		skey := edgeSocketKey{gatewayID: gwID, pathID: p.ID}
+		d.mu.Lock()
+		if d.tcpPaths[skey] == c {
+			delete(d.tcpPaths, skey)
+		}
+		d.mu.Unlock()
+	}()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		plain, err := c.RecvFrames()
+		if err != nil {
+			return
+		}
+		res := node.HandleNativeTCPFrames(p.ID, plain, time.Now())
 		d.deliverToTUNs(res.DeliverIP)
 		d.sendDatagrams(gwID, res.ImmediateOut)
 	}
@@ -1171,7 +1534,7 @@ func (d *EdgeDaemon) readFallbackLoop(ctx context.Context, gwID string, node *en
 	}
 }
 
-func (d *EdgeDaemon) drainAllNodesTx(now time.Time, txBuf []engine.OutboundDatagram) []engine.OutboundDatagram {
+func (d *EdgeDaemon) drainAllNodesTx(now time.Time, txBuf []engine.OutboundDatagram) ([]engine.OutboundDatagram, bool) {
 	d.mu.RLock()
 	type entry struct {
 		gwID string
@@ -1184,17 +1547,20 @@ func (d *EdgeDaemon) drainAllNodesTx(now time.Time, txBuf []engine.OutboundDatag
 	}
 	d.mu.RUnlock()
 
+	hasPending := false
 	for _, e := range list {
 		txBuf = e.node.StepTransmitInto(txBuf, now, 256)
 		d.sendDatagrams(e.gwID, txBuf)
 		if len(txBuf) >= 256 {
 			d.signalTxWake()
+		} else if e.node.Queue.UsedBytes() > 0 {
+			hasPending = true
 		}
 	}
-	return txBuf
+	return txBuf, hasPending
 }
 
-func (d *EdgeDaemon) stepAllNodes(now time.Time, txBuf []engine.OutboundDatagram) []engine.OutboundDatagram {
+func (d *EdgeDaemon) stepAllNodes(now time.Time, txBuf []engine.OutboundDatagram) ([]engine.OutboundDatagram, bool) {
 	d.mu.RLock()
 	type entry struct {
 		gwID string
@@ -1207,13 +1573,19 @@ func (d *EdgeDaemon) stepAllNodes(now time.Time, txBuf []engine.OutboundDatagram
 	}
 	d.mu.RUnlock()
 
+	hasPending := false
 	for _, e := range list {
 		txBuf = e.node.StepTransmitInto(txBuf, now, 256)
 		d.sendDatagrams(e.gwID, txBuf)
+		if len(txBuf) >= 256 {
+			d.signalTxWake()
+		} else if e.node.Queue.UsedBytes() > 0 {
+			hasPending = true
+		}
 		expired := e.node.TickMaintenance(now)
 		d.deliverToTUNs(expired)
 	}
-	return txBuf
+	return txBuf, hasPending
 }
 
 func (d *EdgeDaemon) sendDatagrams(gwID string, dgrams []engine.OutboundDatagram) {
@@ -1222,9 +1594,34 @@ func (d *EdgeDaemon) sendDatagrams(gwID string, dgrams []engine.OutboundDatagram
 	}
 	var lastPathID uint32
 	var lastConn *nativeudp.Conn
+	var batchBuf [64]nativeudp.BatchDatagram
+	batch := batchBuf[:0]
+	flushBatch := func() {
+		if len(batch) > 0 && lastConn != nil {
+			lastConn.WriteBatch(batch)
+			batch = batch[:0]
+		}
+	}
 	for i := range dgrams {
 		dg := &dgrams[i]
+		if dg.Carrier == protocol.CarrierNativeTCP {
+			flushBatch()
+			d.mu.RLock()
+			tc := d.tcpPaths[edgeSocketKey{gatewayID: gwID, pathID: dg.PathID}]
+			d.mu.RUnlock()
+			if tc != nil {
+				bp := dg.PoolBuf
+				dg.PoolBuf = nil
+				var rel func()
+				if bp != nil {
+					rel = func() { engine.ReleasePacketBuf(bp) }
+				}
+				tc.Enqueue(dg.Wire, rel)
+			}
+			continue
+		}
 		if dg.Carrier == protocol.CarrierTCPDegraded {
+			flushBatch()
 			d.mu.RLock()
 			fb := d.fallback[gwID]
 			node := d.nodes[gwID]
@@ -1244,19 +1641,25 @@ func (d *EdgeDaemon) sendDatagrams(gwID string, dgrams []engine.OutboundDatagram
 					}
 				}
 			}
-			dg.Release()
 			continue
 		}
 		if dg.PathID != lastPathID || lastConn == nil {
+			flushBatch()
 			d.mu.RLock()
 			lastConn = d.sockets[edgeSocketKey{gatewayID: gwID, pathID: dg.PathID}]
 			d.mu.RUnlock()
 			lastPathID = dg.PathID
 		}
 		if lastConn != nil {
-			_, _ = lastConn.WriteTo(dg.Wire, dg.RemoteAddr)
+			batch = append(batch, nativeudp.BatchDatagram{Data: dg.Wire, Addr: dg.RemoteAddr})
+			if len(batch) == len(batchBuf) {
+				flushBatch()
+			}
 		}
-		dg.Release()
+	}
+	flushBatch()
+	for i := range dgrams {
+		dgrams[i].Release()
 	}
 }
 
@@ -1286,6 +1689,10 @@ func (d *EdgeDaemon) closeAllSockets() {
 	for k, c := range d.sockets {
 		_ = c.Close()
 		delete(d.sockets, k)
+	}
+	for k, tc := range d.tcpPaths {
+		_ = tc.Close()
+		delete(d.tcpPaths, k)
 	}
 	for k, fb := range d.fallback {
 		_ = fb.Close()
@@ -1520,8 +1927,33 @@ func (d *EdgeDaemon) ApplyReload(newCfg *config.Config) (config.ReloadDiff, erro
 		d.budgets.SetEgressBudget(eg.ID, eg.UplinkBps, eg.DownlinkBps, now)
 	}
 	recPol := newCfg.RecoveryPolicy()
+	schedMode := newCfg.ScheduleMode()
+	prioPolicy := newCfg.PriorityPolicy()
+	wanWeightByID := make(map[uint32]uint32, len(newCfg.WANs))
+	wanPrioByID := make(map[uint32]uint32, len(newCfg.WANs))
+	wanCapByID := make(map[uint32]uint64, len(newCfg.WANs))
+	for _, w := range newCfg.WANs {
+		if w.Enabled {
+			wanWeightByID[w.ID] = w.EffectiveUplinkWeight()
+			wanPrioByID[w.ID] = w.EffectivePriority()
+			wanCapByID[w.ID] = w.UplinkBps
+		}
+	}
 	for _, n := range d.nodes {
 		n.Recovery.UpdatePolicy(recPol)
+		n.SetScheduleConfig(schedMode, newCfg.Scheduler.WANWeights)
+		n.SetPriorityConfig(prioPolicy, newCfg.Scheduler.WANPriorities, newCfg.Scheduler.OverflowUtilPct)
+		for _, p := range n.Paths.List() {
+			if wt, ok := wanWeightByID[p.WANID]; ok {
+				p.SetWeight(wt)
+			}
+			if pr, ok := wanPrioByID[p.WANID]; ok {
+				p.SetPriority(pr)
+			}
+			if cp, ok := wanCapByID[p.WANID]; ok {
+				p.SetSoftCapBps(cp)
+			}
+		}
 	}
 	d.cfg = newCfg
 	d.rebuildEgressNodeMapLocked()
@@ -1540,6 +1972,7 @@ func (d *EdgeDaemon) ApplyReload(newCfg *config.Config) (config.ReloadDiff, erro
 
 	if d.devices != nil {
 		d.devices.Swap(newCfg.CompileDeviceSnapshot())
+		d.updateDeviceExcludedIfaces(newCfg)
 	}
 	if d.sniRouter != nil {
 		d.sniRouter.UpdateConfig(d.buildSNIConfig(newCfg))

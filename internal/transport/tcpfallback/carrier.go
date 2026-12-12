@@ -8,10 +8,13 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nexora-net/nexora/internal/protocol"
 	"github.com/nexora-net/nexora/internal/security"
 )
+
+const sendWriteTimeout = 2 * time.Second
 
 var (
 	ErrCarrierClosed = errors.New("tcpfallback: degraded carrier is closed")
@@ -36,6 +39,11 @@ type Carrier struct {
 }
 
 func NewCarrier(conn net.Conn, br *bufio.Reader, sender, receiver *security.RecordDirection) *Carrier {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(15 * time.Second)
+		_ = tc.SetNoDelay(true)
+	}
 	if br == nil {
 		br = bufio.NewReaderSize(conn, 32*1024)
 	}
@@ -68,9 +76,11 @@ func (c *Carrier) SendFrames(payload []byte) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(sendWriteTimeout))
 	if err := c.sender.SealWrite(c.conn, payload); err != nil {
 		return err
 	}
+	_ = c.conn.SetWriteDeadline(time.Time{})
 	c.txBytes.Add(uint64(len(payload)))
 	return nil
 }

@@ -582,7 +582,10 @@ func buildEdgeNetPlan(cfg *config.Config, table string) NetPlan {
 		markSpec := fmt.Sprintf("0x%08x/0x%08x", egMark, mask)
 		pStr := strconv.Itoa(prio + idx)
 
-		plan.addCmd("ip", "link", "set", "dev", eg.TUNName, "mtu", strconv.Itoa(int(eg.TUNMTU)), "up")
+		if eg.IPv6Mode == "disabled" || eg.IPv6Mode == "" {
+			plan.addCmd("sysctl", "-w", "net.ipv6.conf."+sysctlIface(eg.TUNName)+".disable_ipv6=1")
+		}
+		plan.addCmd("ip", "link", "set", "dev", eg.TUNName, "mtu", strconv.Itoa(int(eg.TUNMTU)), "txqueuelen", "1000", "up")
 		if pfx, err := netip.ParsePrefix(eg.TUNAddrV4); err == nil && pfx.Addr().Is4() {
 			plan.addCmd("ip", "-4", "addr", "replace", pfx.String(), "dev", eg.TUNName)
 		}
@@ -1052,7 +1055,10 @@ func buildGatewayNetPlan(cfg *config.Config, table string) NetPlan {
 		if !config.ValidIfaceName(eg.TUNName) {
 			continue
 		}
-		plan.addCmd("ip", "link", "set", "dev", eg.TUNName, "mtu", strconv.Itoa(int(eg.TUNMTU)), "up")
+		if eg.IPv6Mode == "disabled" || eg.IPv6Mode == "" {
+			plan.addCmd("sysctl", "-w", "net.ipv6.conf."+sysctlIface(eg.TUNName)+".disable_ipv6=1")
+		}
+		plan.addCmd("ip", "link", "set", "dev", eg.TUNName, "mtu", strconv.Itoa(int(eg.TUNMTU)), "txqueuelen", "1000", "up")
 		if pfx, err := netip.ParsePrefix(eg.TUNAddrV4); err == nil && pfx.Addr().Is4() {
 			plan.addCmd("ip", "-4", "addr", "replace", pfx.String(), "dev", eg.TUNName)
 		}

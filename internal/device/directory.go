@@ -211,10 +211,11 @@ type Directory struct {
 	snap     atomic.Pointer[Snapshot]
 	obsCount atomic.Int32
 
-	obsMu      sync.RWMutex
-	observed   map[netip.Addr]ObservedPeer
-	leaseFiles []string
-	arpFile    string
+	obsMu          sync.RWMutex
+	observed       map[netip.Addr]ObservedPeer
+	excludedIfaces map[string]struct{}
+	leaseFiles     []string
+	arpFile        string
 }
 
 func NewDirectory(initial *Snapshot, leaseFiles []string) *Directory {
@@ -225,9 +226,10 @@ func NewDirectory(initial *Snapshot, leaseFiles []string) *Directory {
 		leaseFiles = []string{"/tmp/dhcp.leases", "/var/lib/misc/dnsmasq.leases"}
 	}
 	d := &Directory{
-		observed:   make(map[netip.Addr]ObservedPeer, 128),
-		leaseFiles: slices.Clone(leaseFiles),
-		arpFile:    "/proc/net/arp",
+		observed:       make(map[netip.Addr]ObservedPeer, 128),
+		excludedIfaces: make(map[string]struct{}),
+		leaseFiles:     slices.Clone(leaseFiles),
+		arpFile:        "/proc/net/arp",
 	}
 	d.snap.Store(initial)
 	return d
@@ -245,6 +247,29 @@ func (d *Directory) Current() *Snapshot {
 	return d.snap.Load()
 }
 
+// SetExcludedInterfaces configures non-LAN interfaces (such as WAN uplinks and
+// tunnel interfaces) whose ARP/NDP neighbors must be excluded from the LAN device list.
+func (d *Directory) SetExcludedInterfaces(ifaces []string) {
+	m := make(map[string]struct{}, len(ifaces))
+	for _, name := range ifaces {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			m[name] = struct{}{}
+		}
+	}
+	d.obsMu.Lock()
+	d.excludedIfaces = m
+	for ip, p := range d.observed {
+		if p.Interface != "" {
+			if _, excl := m[p.Interface]; excl {
+				delete(d.observed, ip)
+			}
+		}
+	}
+	d.obsCount.Store(int32(len(d.observed)))
+	d.obsMu.Unlock()
+}
+
 // ObserveNeighbor records or merges a neighbor/DHCP observation for peer.IP.
 func (d *Directory) ObserveNeighbor(peer ObservedPeer) {
 	p, ok := normalizeObservedPeer(peer)
@@ -252,6 +277,12 @@ func (d *Directory) ObserveNeighbor(peer ObservedPeer) {
 		return
 	}
 	d.obsMu.Lock()
+	if p.Interface != "" {
+		if _, excl := d.excludedIfaces[p.Interface]; excl {
+			d.obsMu.Unlock()
+			return
+		}
+	}
 	d.mergeObservedLocked(p)
 	d.obsCount.Store(int32(len(d.observed)))
 	d.obsMu.Unlock()
@@ -259,7 +290,7 @@ func (d *Directory) ObserveNeighbor(peer ObservedPeer) {
 
 func normalizeObservedPeer(peer ObservedPeer) (ObservedPeer, bool) {
 	ip := peer.IP.Unmap()
-	if !ip.IsValid() || ip.Zone() != "" {
+	if !ip.IsValid() || ip.Zone() != "" || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsLoopback() {
 		return ObservedPeer{}, false
 	}
 	peer.IP = ip
@@ -404,6 +435,7 @@ func (d *Directory) Status() []StatusEntry {
 	}
 
 	var unregistered []StatusEntry
+	unregByMAC := make(map[string]int, 32)
 	for _, o := range obsCopy {
 		r := d.Resolve(o.IP)
 		if r.Matched {
@@ -421,27 +453,60 @@ func (d *Directory) Status() []StatusEntry {
 			}
 			continue
 		}
+		ipStr := o.IP.String()
+		if o.MAC != "" {
+			if idx, exists := unregByMAC[o.MAC]; exists {
+				entry := &unregistered[idx]
+				if !slices.Contains(entry.ObservedIPs, ipStr) {
+					entry.ObservedIPs = append(entry.ObservedIPs, ipStr)
+				}
+				if entry.Hostname == "" && o.Hostname != "" {
+					entry.Hostname = o.Hostname
+					entry.Name = o.Hostname
+				} else if entry.Hostname == "" && o.IP.Is4() && strings.Contains(entry.Name, ":") {
+					entry.Name = ipStr
+				}
+				continue
+			}
+		}
 		name := o.Hostname
 		if name == "" {
-			name = o.IP.String()
+			name = ipStr
+		}
+		if o.MAC != "" {
+			unregByMAC[o.MAC] = len(unregistered)
 		}
 		unregistered = append(unregistered, StatusEntry{
 			OriginEdgeID: snap.OriginEdgeID,
 			Name:         name,
 			TagRevision:  snap.Revision,
-			ObservedIPs:  []string{o.IP.String()},
+			ObservedIPs:  []string{ipStr},
 			ObservedMAC:  o.MAC,
 			Hostname:     o.Hostname,
 			Registered:   false,
 		})
 	}
+	for i := range unregistered {
+		sortObservedIPs(unregistered[i].ObservedIPs)
+	}
 	sort.Slice(unregistered, func(i, j int) bool {
 		return unregistered[i].Name < unregistered[j].Name
 	})
 	for i := range out {
-		sort.Strings(out[i].ObservedIPs)
+		sortObservedIPs(out[i].ObservedIPs)
 	}
 	return append(out, unregistered...)
+}
+
+func sortObservedIPs(ips []string) {
+	sort.Slice(ips, func(i, j int) bool {
+		iV6 := strings.Contains(ips[i], ":")
+		jV6 := strings.Contains(ips[j], ":")
+		if iV6 != jV6 {
+			return !iV6 // IPv4 first for cleaner display
+		}
+		return ips[i] < ips[j]
+	})
 }
 
 // Refresh scans local ARP, DHCP lease files, and Linux neighbor table (when on Linux).
@@ -470,6 +535,11 @@ func (d *Directory) Refresh(ctx context.Context) {
 	// Batch all neighbor merges and stale evictions under a single lock acquisition.
 	d.obsMu.Lock()
 	for _, p := range peers {
+		if p.Interface != "" {
+			if _, excl := d.excludedIfaces[p.Interface]; excl {
+				continue
+			}
+		}
 		if np, ok := normalizeObservedPeer(p); ok {
 			d.mergeObservedLocked(np)
 		}

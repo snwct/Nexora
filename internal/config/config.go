@@ -23,6 +23,7 @@ import (
 	"github.com/nexora-net/nexora/internal/policy"
 	"github.com/nexora-net/nexora/internal/protocol"
 	"github.com/nexora-net/nexora/internal/recovery"
+	"github.com/nexora-net/nexora/internal/scheduler"
 	"github.com/nexora-net/nexora/internal/security"
 )
 
@@ -188,8 +189,71 @@ type WANConfig struct {
 	DownlinkBps     uint64 `json:"downlink_bps"`
 	BottleneckGroup string `json:"bottleneck_group,omitempty"`
 	Independent     bool   `json:"independent"`
+	Priority        uint32 `json:"priority,omitempty"` // WAN priority tier: smaller = higher priority (0 -> 1, max 255)
+	Weight          uint32 `json:"weight,omitempty"`   // fixed-ratio scheduling weight (0 -> auto from bandwidth or 1)
 	Cost            int    `json:"cost"`
 	Enabled         bool   `json:"enabled"`
+}
+
+// EffectivePriority returns the normalized WAN priority tier in [1, 255] (smaller = higher priority).
+func (w WANConfig) EffectivePriority() uint32 {
+	if w.Priority == 0 {
+		return 1
+	}
+	if w.Priority > 255 {
+		return 255
+	}
+	return w.Priority
+}
+
+// DownlinkCapKbps returns DownlinkBps converted to kbps (capped to uint32) for Gateway overflow hints.
+func (w WANConfig) DownlinkCapKbps() uint32 {
+	if w.DownlinkBps < 1000 {
+		return 0
+	}
+	kbps := w.DownlinkBps / 1000
+	if kbps > 0xffffffff {
+		return 0xffffffff
+	}
+	return uint32(kbps)
+}
+
+// EffectiveUplinkWeight returns the positive weight used by fixed-ratio scheduling
+// on Edge uplink: explicit Weight when set, else proportional to UplinkBps (in Mbps), else 1.
+func (w WANConfig) EffectiveUplinkWeight() uint32 {
+	if w.Weight > 0 {
+		return w.Weight
+	}
+	if w.UplinkBps > 0 {
+		mbps := w.UplinkBps / 1_000_000
+		if mbps < 1 {
+			return 1
+		}
+		if mbps > 100000 {
+			return 100000
+		}
+		return uint32(mbps)
+	}
+	return 1
+}
+
+// EffectiveDownlinkWeight returns the positive weight advertised to Gateway for
+// fixed-ratio downlink scheduling: explicit Weight when set, else proportional to DownlinkBps (in Mbps), else 1.
+func (w WANConfig) EffectiveDownlinkWeight() uint32 {
+	if w.Weight > 0 {
+		return w.Weight
+	}
+	if w.DownlinkBps > 0 {
+		mbps := w.DownlinkBps / 1_000_000
+		if mbps < 1 {
+			return 1
+		}
+		if mbps > 100000 {
+			return 100000
+		}
+		return uint32(mbps)
+	}
+	return 1
 }
 
 // NormalizedLocalBindAddr returns LocalAddr formatted as host:port (with :0 if port omitted).
@@ -254,6 +318,8 @@ func (w *WANConfig) UnmarshalJSON(data []byte) error {
 		DownlinkBps     json.RawMessage `json:"downlink_bps"`
 		BottleneckGroup string          `json:"bottleneck_group,omitempty"`
 		Independent     bool            `json:"independent"`
+		Priority        uint32          `json:"priority,omitempty"`
+		Weight          uint32          `json:"weight,omitempty"`
 		Cost            int             `json:"cost"`
 		Enabled         bool            `json:"enabled"`
 	}
@@ -288,6 +354,8 @@ func (w *WANConfig) UnmarshalJSON(data []byte) error {
 		DownlinkBps:     down,
 		BottleneckGroup: rw.BottleneckGroup,
 		Independent:     rw.Independent,
+		Priority:        rw.Priority,
+		Weight:          rw.Weight,
 		Cost:            rw.Cost,
 		Enabled:         rw.Enabled,
 	}
@@ -300,6 +368,7 @@ type GatewayConfig struct {
 	BootstrapAddr    string   `json:"bootstrap_addr"`
 	UDPEndpoints     []string `json:"udp_endpoints"`
 	AddrFamily       uint8    `json:"addr_family"` // 4 or 6
+	TransportMode    string   `json:"transport_mode,omitempty"` // "udp" (default) or "tcp"
 	AllowTCPFallback bool     `json:"allow_tcp_fallback"`
 	Enabled          bool     `json:"enabled"`
 }
@@ -439,9 +508,34 @@ type SNIConfig struct {
 }
 
 type SchedulerConfig struct {
-	MaxTxQueueBytes       int    `json:"max_tx_queue_bytes"`
-	ReorderGlobalMaxBytes int64  `json:"reorder_global_max_bytes"`
-	BulkReorderBudgetMs   uint16 `json:"bulk_reorder_budget_ms"`
+	Mode                  string            `json:"mode,omitempty"`            // "eat" (default), "equal", or "weighted"
+	PriorityPolicy        string            `json:"priority_policy,omitempty"` // "overflow" (default) or "strict"
+	OverflowUtilPct       float64           `json:"overflow_util_pct,omitempty"`
+	WANWeights            map[uint32]uint32 `json:"wan_weights,omitempty"`    // optional per-WAN-ID weight overrides
+	WANPriorities         map[uint32]uint32 `json:"wan_priorities,omitempty"` // optional per-WAN-ID priority overrides
+	MaxTxQueueBytes       int               `json:"max_tx_queue_bytes"`
+	ReorderGlobalMaxBytes int64             `json:"reorder_global_max_bytes"`
+	BulkReorderBudgetMs   uint16            `json:"bulk_reorder_budget_ms"`
+}
+
+func (c *Config) ScheduleMode() scheduler.ScheduleMode {
+	if c == nil {
+		return scheduler.ScheduleModeEAT
+	}
+	if m, ok := scheduler.ParseScheduleMode(c.Scheduler.Mode); ok {
+		return m
+	}
+	return scheduler.ScheduleModeEAT
+}
+
+func (c *Config) PriorityPolicy() scheduler.PriorityPolicy {
+	if c == nil {
+		return scheduler.PriorityPolicyOverflow
+	}
+	if p, ok := scheduler.ParsePriorityPolicy(c.Scheduler.PriorityPolicy); ok {
+		return p
+	}
+	return scheduler.PriorityPolicyOverflow
 }
 
 type RecoveryConfig struct {
@@ -684,6 +778,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if c.Scheduler.BulkReorderBudgetMs == 0 {
 		c.Scheduler.BulkReorderBudgetMs = 120
+	}
+	if c.Scheduler.Mode == "" {
+		c.Scheduler.Mode = "eat"
 	}
 	if c.Recovery.DeadlineMs <= 0 {
 		c.Recovery.DeadlineMs = 150
@@ -998,6 +1095,11 @@ func (c *Config) Validate() error {
 		if h, _, err := validateHostPort(gw.BootstrapAddr); err != nil || strings.TrimSpace(h) == "" {
 			return fmt.Errorf("config: gateway %q invalid bootstrap_addr %q", gw.ID, gw.BootstrapAddr)
 		}
+		switch strings.ToLower(strings.TrimSpace(gw.TransportMode)) {
+		case "", "udp", "tcp":
+		default:
+			return fmt.Errorf("config: gateway %q invalid transport_mode %q (want udp or tcp)", gw.ID, gw.TransportMode)
+		}
 		for _, ep := range gw.UDPEndpoints {
 			if _, err := parseZonelessAddrPort(ep); err != nil {
 				h, _, hErr := validateHostPort(ep)
@@ -1012,6 +1114,20 @@ func (c *Config) Validate() error {
 	seenEgMark := make(map[uint32]bool)
 	seenEgTable := make(map[int]bool)
 	seenTUN := make(map[string]bool)
+	if _, ok := scheduler.ParseScheduleMode(c.Scheduler.Mode); !ok {
+		return fmt.Errorf("config: invalid scheduler.mode %q (want eat, equal, or weighted)", c.Scheduler.Mode)
+	}
+	if _, ok := scheduler.ParsePriorityPolicy(c.Scheduler.PriorityPolicy); !ok {
+		return fmt.Errorf("config: invalid scheduler.priority_policy %q (want overflow or strict)", c.Scheduler.PriorityPolicy)
+	}
+	if c.Scheduler.OverflowUtilPct < 0 || c.Scheduler.OverflowUtilPct > 100 {
+		return fmt.Errorf("config: scheduler.overflow_util_pct %.2f out of range [0, 100]", c.Scheduler.OverflowUtilPct)
+	}
+	for _, w := range c.WANs {
+		if w.Priority > 255 {
+			return fmt.Errorf("config: wan %d priority %d exceeds max 255", w.ID, w.Priority)
+		}
+	}
 	for _, eg := range c.Egresses {
 		if eg.ID == 0 {
 			return errors.New("config: egress id must be > 0")

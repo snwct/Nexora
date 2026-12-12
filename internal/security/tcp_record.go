@@ -18,7 +18,7 @@ import (
 const (
 	MaxTCPRecordPayload = 65400
 	tcpRecordOverhead   = 2 + protocol.AuthTagSize // 2B masked length + 16B payload GCM tag
-	tcpRetainCapMax     = 4096
+	tcpRetainCapMax     = 65536
 )
 
 var (
@@ -124,7 +124,27 @@ func (d *RecordDirection) SealWrite(w io.Writer, plain []byte) error {
 	return writeAll(w, b)
 }
 
+// NeedsRekey reports whether this TCP record direction has passed 75% of its
+// lifetime or byte budget so callers can proactively refresh the connection.
+func (d *RecordDirection) NeedsRekey(now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if now.Sub(d.started) >= (MaxKeyAge*3)/4 {
+		return true
+	}
+	if d.byteCount >= (MaxKeyBytes*3)/4 || d.recordCount >= (MaxKeyPackets*3)/4 {
+		return true
+	}
+	return false
+}
+
 func (d *RecordDirection) ReadOpen(r io.Reader) ([]byte, error) {
+	return d.ReadOpenInto(r, nil)
+}
+
+// ReadOpenInto decrypts the next TCP record into dst (reusing its backing array
+// when large enough) for zero-allocation steady-state reception.
+func (d *RecordDirection) ReadOpenInto(r io.Reader, dst []byte) ([]byte, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var aad [6]byte
@@ -141,7 +161,13 @@ func (d *RecordDirection) ReadOpen(r io.Reader) ([]byte, error) {
 	if (d.recordCount&255) == 0 && time.Since(d.started) >= MaxKeyAge {
 		return nil, ErrTCPRecordLimit
 	}
-	cipherBuf := make([]byte, n+protocol.AuthTagSize)
+	need := n + protocol.AuthTagSize
+	var cipherBuf []byte
+	if cap(dst) >= need {
+		cipherBuf = dst[:need]
+	} else {
+		cipherBuf = make([]byte, need)
+	}
 	if _, err := io.ReadFull(r, cipherBuf); err != nil {
 		return nil, err
 	}

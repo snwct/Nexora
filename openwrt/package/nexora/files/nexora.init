@@ -111,7 +111,7 @@ append_uint_list() {
 
 emit_wan() {
 	local sec="$1"
-	local enabled id name iface local_addr gw_via gw_via_v6 mark rtable up_bps down_bps bgroup indep cost
+	local enabled id name iface local_addr gw_via gw_via_v6 mark rtable up_bps down_bps bgroup indep prio weight cost
 	config_get_bool enabled "$sec" enabled 1
 	config_get id "$sec" id 0
 	config_get name "$sec" name "$sec"
@@ -125,11 +125,15 @@ emit_wan() {
 	config_get down_bps "$sec" downlink_bps "100000000"
 	config_get bgroup "$sec" bottleneck_group ""
 	config_get_bool indep "$sec" independent 0
+	config_get prio "$sec" priority 1
+	config_get weight "$sec" weight 0
 	config_get cost "$sec" cost 10
 
 	[ -z "$iface" ] && return 0
 	id="$(safe_uint "$id" 0)"
 	rtable="$(safe_uint "$rtable" 101)"
+	prio="$(safe_uint "$prio" 1)"
+	weight="$(safe_uint "$weight" 0)"
 	cost="$(safe_uint "$cost" 10)"
 	mark="$(safe_uint_str "$mark" "0x101")"
 	up_bps="$(safe_uint_str "$up_bps" "100000000")"
@@ -148,6 +152,8 @@ emit_wan() {
 	json_add_string "downlink_bps" "$down_bps"
 	[ -n "$bgroup" ] && json_add_string "bottleneck_group" "$bgroup"
 	json_add_boolean "independent" "$indep"
+	[ "$prio" -gt 0 ] && json_add_int "priority" "$prio"
+	[ "$weight" -gt 0 ] && json_add_int "weight" "$weight"
 	json_add_int "cost" "$cost"
 	json_add_boolean "enabled" "$enabled"
 	json_close_object
@@ -155,12 +161,13 @@ emit_wan() {
 
 emit_gateway() {
 	local sec="$1"
-	local enabled id name baddr af fallback
+	local enabled id name baddr af fallback tmode
 	config_get_bool enabled "$sec" enabled 1
 	config_get id "$sec" id "$sec"
 	config_get name "$sec" name "$sec"
 	config_get baddr "$sec" bootstrap_addr ""
 	config_get af "$sec" addr_family 4
+	config_get tmode "$sec" transport_mode ""
 	config_get_bool fallback "$sec" allow_tcp_fallback 1
 
 	[ -z "$baddr" ] && return 0
@@ -173,6 +180,7 @@ emit_gateway() {
 	config_list_foreach "$sec" udp_endpoint append_str_list
 	json_close_array
 	json_add_int "addr_family" "$af"
+	[ -n "$tmode" ] && json_add_string "transport_mode" "$tmode"
 	json_add_boolean "allow_tcp_fallback" "$fallback"
 	json_add_boolean "enabled" "$enabled"
 	json_close_object
@@ -431,7 +439,7 @@ generate_config_unlocked() {
 	local ver key_ref origin_edge edge_id gw_id handle psk domain listen_addr api_token log_level
 	local linux_net nft_table mark_mask mark_shift base_prio swanix
 	local def_action def_egress def_group def_fcls max_flows max_paths total_cache suspend_ttl mem_warn
-	local rec_att rec_dl rec_dup rec_ratio tmp_file
+	local rec_att rec_dl rec_dup rec_ratio sched_mode prio_policy tmp_file
 	local dns_en dns_listen dns_proto dns_aaaa dns_min_ttl dns_max_ttl dns_compat
 	local sni_en sni_mode sni_listen sni_ttl
 
@@ -466,6 +474,8 @@ generate_config_unlocked() {
 	config_get rec_dl main recovery_deadline_ms 150
 	config_get_bool rec_dup main allow_realtime_dup 0
 	config_get rec_ratio main max_repair_ratio "0.15"
+	config_get sched_mode main schedule_mode ""
+	config_get prio_policy main priority_policy ""
 
 	config_get_bool dns_en dns enabled 0
 	config_get dns_listen dns listen_addr "127.0.0.1:5353"
@@ -597,6 +607,11 @@ generate_config_unlocked() {
 	json_add_int "cache_ip_ttl_sec" "$sni_ttl"
 	json_close_object
 
+	json_add_object "scheduler"
+	[ -n "$sched_mode" ] && json_add_string "mode" "$sched_mode"
+	[ -n "$prio_policy" ] && json_add_string "priority_policy" "$prio_policy"
+	json_close_object
+
 	json_add_object "recovery"
 	json_add_int "max_attempts" "$rec_att"
 	json_add_int "deadline_ms" "$rec_dl"
@@ -651,7 +666,12 @@ generate_config() {
 	mkdir -m 0700 -p "$RUN_DIR"
 	if command -v flock >/dev/null 2>&1; then
 		(
-			flock -w 10 9 || exit 1
+			local tries=0
+			while ! flock -x -n 9 2>/dev/null; do
+				tries=$((tries + 1))
+				[ "$tries" -ge 50 ] && exit 1
+				sleep 0.2 2>/dev/null || sleep 1
+			done
 			generate_config_unlocked
 		) 9>"$LOCK_FILE"
 	else
@@ -673,6 +693,7 @@ start_service() {
 
 	procd_open_instance
 	procd_set_param command "$PROG" -config "$GEN_CONF"
+	procd_set_param env GOMEMLIMIT=80MiB
 	procd_set_param respawn 3600 5 5
 	procd_set_param file "$GEN_CONF"
 	procd_set_param stdout 1

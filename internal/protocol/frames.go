@@ -263,7 +263,7 @@ func DecodePathJoin(b []byte) (PathJoin, error) {
 	out.Carrier = CarrierType(b[23])
 	copy(out.Token[:], b[24:40])
 	if out.PathID == 0 || out.PathEpoch == 0 || (out.AddrFamily != 4 && out.AddrFamily != 6) ||
-		(out.Carrier != CarrierNativeUDP && out.Carrier != CarrierTCPDegraded) {
+		(out.Carrier != CarrierNativeUDP && out.Carrier != CarrierTCPDegraded && out.Carrier != CarrierNativeTCP) {
 		return PathJoin{}, ErrMalformedFrame
 	}
 	return out, nil

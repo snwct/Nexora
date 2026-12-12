@@ -4,7 +4,9 @@ package scheduler
 
 import (
 	"math"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nexora-net/nexora/internal/flow"
@@ -561,6 +563,85 @@ func (q *FairQueue) DropStats() (pkts, bytes uint64) {
 	return q.droppedPkts, q.droppedBytes
 }
 
+// ScheduleMode controls how PathSelector distributes data packets across online paths.
+type ScheduleMode uint8
+
+const (
+	// ScheduleModeEAT chooses the minimum Estimated Arrival Time path using
+	// live RTT, delivery rate, in-flight drain, and risk penalties (best for
+	// heterogeneous / volatile links such as broadband + 5G).
+	ScheduleModeEAT ScheduleMode = iota
+	// ScheduleModeEqual distributes bytes strictly 1:1 across all online,
+	// non-blocked native paths regardless of RTT differences.
+	ScheduleModeEqual
+	// ScheduleModeWeighted distributes bytes smoothly in fixed proportion to
+	// each path's configured Weight (falling back to 1 when unset), ignoring
+	// RTT differences while respecting live cwnd/budget backpressure.
+	ScheduleModeWeighted
+)
+
+func (m ScheduleMode) String() string {
+	switch m {
+	case ScheduleModeEqual:
+		return "equal"
+	case ScheduleModeWeighted:
+		return "weighted"
+	default:
+		return "eat"
+	}
+}
+
+// ParseScheduleMode parses a scheduler mode name ("eat", "equal", "weighted"/"ratio").
+func ParseScheduleMode(s string) (ScheduleMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "eat":
+		return ScheduleModeEAT, true
+	case "equal":
+		return ScheduleModeEqual, true
+	case "weighted", "ratio", "fixed_ratio":
+		return ScheduleModeWeighted, true
+	default:
+		return ScheduleModeEAT, false
+	}
+}
+
+// PriorityPolicy controls how PathSelector handles multiple WAN priority tiers
+// (smaller numeric Priority = higher priority, default 1).
+type PriorityPolicy uint8
+
+const (
+	// PriorityPolicyOverflow prefers the highest-priority online tier and spills
+	// Streaming/Bulk/Background traffic to lower-priority tiers only when higher
+	// tiers are saturated, degraded, or blocked; latency-sensitive traffic stays
+	// on the highest online tier unless hard-blocked or offline.
+	PriorityPolicyOverflow PriorityPolicy = iota
+	// PriorityPolicyStrict isolates lower-priority tiers strictly for failover:
+	// lower-priority paths are never selected while any higher-priority path is
+	// schedulable (online).
+	PriorityPolicyStrict
+)
+
+func (p PriorityPolicy) String() string {
+	switch p {
+	case PriorityPolicyStrict:
+		return "strict"
+	default:
+		return "overflow"
+	}
+}
+
+// ParsePriorityPolicy parses a priority policy name ("overflow" or "strict").
+func ParsePriorityPolicy(s string) (PriorityPolicy, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "overflow", "tiered":
+		return PriorityPolicyOverflow, true
+	case "strict", "failover", "backup":
+		return PriorityPolicyStrict, true
+	default:
+		return PriorityPolicyOverflow, false
+	}
+}
+
 // PathCandidate describes the live admission and timing metrics of one candidate path.
 type PathCandidate struct {
 	NextSendAt       time.Time
@@ -569,13 +650,18 @@ type PathCandidate struct {
 	RTTVar           time.Duration
 	LossRate         float64
 	MaxInnerPayload  int
+	InFlightBytes    int
+	CwndBytes        int
 	PathID           uint32
 	WANID            uint32
+	Priority         uint32 // smaller value = higher priority tier (0 -> 1)
+	Weight           uint32 // positive fixed-ratio weight for ScheduleModeWeighted (0 -> 1)
 	Carrier          protocol.CarrierType
 	Schedulable      bool
 	CwndAvailable    bool
 	BudgetAvailable  bool
 	PacingBlocked    bool
+	SoftSaturated    bool // true when path reached soft utilization / queue threshold for tiered overflow
 	Degraded         bool
 }
 
@@ -589,21 +675,551 @@ type SelectionResult struct {
 	Unroutable      bool
 }
 
-// PathSelector chooses the minimum Estimated Arrival Time path while preventing
-// slow or lossy paths from stalling fast paths.
-type PathSelector struct{}
+type vclockEntry struct {
+	pathID uint32
+	vbytes float64
+}
+
+// PathSelector chooses the outbound path per packet using optional WAN priority
+// tiers above either Estimated Arrival Time (EAT) or smooth byte-accurate
+// fixed-ratio / equal scheduling.
+type PathSelector struct {
+	mode           atomic.Uint32
+	priorityPolicy atomic.Uint32
+	wmu            sync.Mutex
+	entries        [32]vclockEntry
+	nEntry         int
+}
 
 func NewPathSelector() *PathSelector {
 	return &PathSelector{}
 }
 
-// SelectFast executes EAT path selection with ZERO heap allocations (omitting ExcludedReasons).
+// SetMode atomically switches the path scheduling mode (safe for hot reload).
+func (s *PathSelector) SetMode(m ScheduleMode) {
+	s.mode.Store(uint32(m))
+}
+
+// Mode returns the currently active scheduling mode.
+func (s *PathSelector) Mode() ScheduleMode {
+	return ScheduleMode(s.mode.Load())
+}
+
+// SetPriorityPolicy atomically switches multi-tier WAN priority handling.
+func (s *PathSelector) SetPriorityPolicy(p PriorityPolicy) {
+	s.priorityPolicy.Store(uint32(p))
+}
+
+// PriorityPolicy returns the currently active multi-tier WAN priority policy.
+func (s *PathSelector) PriorityPolicy() PriorityPolicy {
+	return PriorityPolicy(s.priorityPolicy.Load())
+}
+
+// SelectFast executes path selection with ZERO heap allocations (omitting ExcludedReasons).
 func (s *PathSelector) SelectFast(item PacketItem, candidates []PathCandidate, now time.Time) SelectionResult {
-	return s.selectImpl(item, candidates, now, false)
+	return s.selectWithPriority(item, candidates, now, false)
 }
 
 func (s *PathSelector) Select(item PacketItem, candidates []PathCandidate, now time.Time) SelectionResult {
-	return s.selectImpl(item, candidates, now, true)
+	return s.selectWithPriority(item, candidates, now, true)
+}
+
+func effectivePriority(p uint32) uint32 {
+	if p == 0 {
+		return 1
+	}
+	return p
+}
+
+func (s *PathSelector) selectIntraTier(item PacketItem, candidates []PathCandidate, now time.Time, recordReasons bool) SelectionResult {
+	if m := ScheduleMode(s.mode.Load()); m != ScheduleModeEAT {
+		return s.selectWeighted(item, candidates, now, m, recordReasons)
+	}
+	return s.selectImpl(item, candidates, now, recordReasons)
+}
+
+func (s *PathSelector) selectWithPriority(item PacketItem, candidates []PathCandidate, now time.Time, recordReasons bool) SelectionResult {
+	if len(candidates) == 0 {
+		var res SelectionResult
+		if recordReasons {
+			res.ExcludedReasons = make(map[uint32]string)
+		}
+		return res
+	}
+
+	hasPolicyMatch := false
+	hasSchedulableNative := false
+	for i := range candidates {
+		c := &candidates[i]
+		if !c.Schedulable || !pathAllowed(c.PathID, item.AllowedPaths) {
+			continue
+		}
+		hasPolicyMatch = true
+		if c.Carrier == protocol.CarrierNativeUDP || c.Carrier == protocol.CarrierNativeTCP {
+			hasSchedulableNative = true
+		}
+	}
+	if !hasPolicyMatch {
+		var res SelectionResult
+		res.Unroutable = true
+		if recordReasons {
+			res.ExcludedReasons = make(map[uint32]string, len(candidates))
+			for i := range candidates {
+				c := &candidates[i]
+				if !c.Schedulable {
+					res.ExcludedReasons[c.PathID] = "path_not_schedulable"
+				} else if !pathAllowed(c.PathID, item.AllowedPaths) {
+					res.ExcludedReasons[c.PathID] = "policy_path_excluded"
+				}
+			}
+		}
+		return res
+	}
+
+	// Collect distinct sorted priority tiers among schedulable eligible paths.
+	var tiersBuf [32]uint32
+	nTiers := 0
+	for i := range candidates {
+		c := &candidates[i]
+		if !c.Schedulable || !pathAllowed(c.PathID, item.AllowedPaths) {
+			continue
+		}
+		if hasSchedulableNative && c.Carrier == protocol.CarrierTCPDegraded {
+			continue
+		}
+		pr := effectivePriority(c.Priority)
+		dup := false
+		for j := 0; j < nTiers; j++ {
+			if tiersBuf[j] == pr {
+				dup = true
+				break
+			}
+		}
+		if !dup && nTiers < len(tiersBuf) {
+			tiersBuf[nTiers] = pr
+			nTiers++
+		}
+	}
+
+	// Fast path: single priority tier behaves identically to flat scheduling.
+	if nTiers <= 1 {
+		return s.selectIntraTier(item, candidates, now, recordReasons)
+	}
+
+	// Insertion sort tiers ascending (smaller number = higher priority).
+	for i := 1; i < nTiers; i++ {
+		v := tiersBuf[i]
+		j := i - 1
+		for j >= 0 && tiersBuf[j] > v {
+			tiersBuf[j+1] = tiersBuf[j]
+			j--
+		}
+		tiersBuf[j+1] = v
+	}
+
+	var tierBuf [32]PathCandidate
+	policy := PriorityPolicy(s.priorityPolicy.Load())
+	annotateReasons := func(res *SelectionResult, chosenTier uint32, reasonTag string) {
+		if !recordReasons {
+			return
+		}
+		if res.ExcludedReasons == nil {
+			res.ExcludedReasons = make(map[uint32]string, len(candidates))
+		}
+		for i := range candidates {
+			c := &candidates[i]
+			if _, exists := res.ExcludedReasons[c.PathID]; exists || (res.Selected && res.PathID == c.PathID) {
+				continue
+			}
+			if !c.Schedulable {
+				res.ExcludedReasons[c.PathID] = "path_not_schedulable"
+			} else if !pathAllowed(c.PathID, item.AllowedPaths) {
+				res.ExcludedReasons[c.PathID] = "policy_path_excluded"
+			} else if hasSchedulableNative && c.Carrier == protocol.CarrierTCPDegraded {
+				res.ExcludedReasons[c.PathID] = "degraded_carrier_isolated"
+			} else if effectivePriority(c.Priority) > chosenTier {
+				res.ExcludedReasons[c.PathID] = reasonTag
+			} else if effectivePriority(c.Priority) < chosenTier {
+				if !c.CwndAvailable {
+					res.ExcludedReasons[c.PathID] = "cwnd_full"
+				} else if !c.BudgetAvailable {
+					res.ExcludedReasons[c.PathID] = "budget_exhausted"
+				} else if c.PacingBlocked {
+					res.ExcludedReasons[c.PathID] = "pacing_wait"
+				} else if c.Degraded {
+					res.ExcludedReasons[c.PathID] = "primary_degraded_overflow"
+				} else if c.SoftSaturated {
+					res.ExcludedReasons[c.PathID] = "primary_saturated_overflow"
+				}
+			}
+		}
+	}
+
+	// Strict failover mode: strictly restrict selection to the highest online tier.
+	if policy == PriorityPolicyStrict {
+		primaryTier := tiersBuf[0]
+		tierCands := tierBuf[:0]
+		for i := range candidates {
+			c := &candidates[i]
+			if !c.Schedulable || !pathAllowed(c.PathID, item.AllowedPaths) {
+				continue
+			}
+			if hasSchedulableNative && c.Carrier == protocol.CarrierTCPDegraded {
+				continue
+			}
+			if effectivePriority(c.Priority) == primaryTier && len(tierCands) < len(tierBuf) {
+				tierCands = append(tierCands, *c)
+			}
+		}
+		res := s.selectIntraTier(item, tierCands, now, recordReasons)
+		annotateReasons(&res, primaryTier, "lower_priority_strict")
+		return res
+	}
+
+	// Tiered Overflow mode: compute fastest baseline delay on highest online tier
+	// so lower-priority overflow cannot pull flows onto a severely lagging path.
+	primaryTier := tiersBuf[0]
+	primaryFastest := time.Duration(math.MaxInt64)
+	for i := range candidates {
+		c := &candidates[i]
+		if !c.Schedulable || !pathAllowed(c.PathID, item.AllowedPaths) {
+			continue
+		}
+		if hasSchedulableNative && c.Carrier == protocol.CarrierTCPDegraded {
+			continue
+		}
+		if effectivePriority(c.Priority) == primaryTier && c.OneWayDelay < primaryFastest {
+			primaryFastest = c.OneWayDelay
+		}
+	}
+	if primaryFastest == time.Duration(math.MaxInt64) {
+		primaryFastest = 0
+	}
+
+	reorderLimit := time.Duration(item.ReorderBudgetMs) * time.Millisecond
+	if reorderLimit <= 0 {
+		reorderLimit = 120 * time.Millisecond
+	}
+
+	collectTier := func(tier uint32, requireNotSaturated, requireNotDegraded, applyDelayGuard bool) []PathCandidate {
+		out := tierBuf[:0]
+		for i := range candidates {
+			c := &candidates[i]
+			if !c.Schedulable || !pathAllowed(c.PathID, item.AllowedPaths) {
+				continue
+			}
+			if hasSchedulableNative && c.Carrier == protocol.CarrierTCPDegraded {
+				continue
+			}
+			if effectivePriority(c.Priority) != tier {
+				continue
+			}
+			if !c.CwndAvailable || !c.BudgetAvailable || c.PacingBlocked {
+				continue
+			}
+			if requireNotDegraded && c.Degraded {
+				continue
+			}
+			if requireNotSaturated && c.SoftSaturated {
+				continue
+			}
+			if applyDelayGuard && item.Class != protocol.ClassBackground {
+				delta := (c.OneWayDelay - primaryFastest) + c.RTTVar
+				if delta > reorderLimit {
+					continue
+				}
+			}
+			if len(out) < len(tierBuf) {
+				out = append(out, *c)
+			}
+		}
+		return out
+	}
+
+	latencySensitive := item.Class == protocol.ClassControl ||
+		item.Class == protocol.ClassRealtime ||
+		item.Class == protocol.ClassInteractive
+
+	if latencySensitive {
+		// Pass 1: Keep latency-sensitive traffic on the highest healthy admissible tier
+		// (ignoring SoftSaturated so Ping/DNS/Interactive/Realtime stay off secondary 5G).
+		for ti := 0; ti < nTiers; ti++ {
+			tier := tiersBuf[ti]
+			tc := collectTier(tier, false, true, ti > 0)
+			if len(tc) > 0 {
+				res := s.selectIntraTier(item, tc, now, recordReasons)
+				if res.Selected {
+					annotateReasons(&res, tier, "lower_priority_standby")
+					return res
+				}
+			}
+		}
+	} else {
+		// Pass 1 (Streaming/Bulk/Background): Prefer highest tier that still has
+		// non-saturated, non-degraded capacity; spill excess to lower tiers cleanly.
+		for ti := 0; ti < nTiers; ti++ {
+			tier := tiersBuf[ti]
+			tc := collectTier(tier, true, true, ti > 0)
+			if len(tc) > 0 {
+				res := s.selectIntraTier(item, tc, now, recordReasons)
+				if res.Selected {
+					annotateReasons(&res, tier, "lower_priority_standby")
+					return res
+				}
+			}
+		}
+	}
+
+	// Pass 2 (Headroom / Fallback): If all eligible tiers are soft-saturated (or lower
+	// tiers were blocked / exceeded reorderLimit), fall back to the highest tier that
+	// still has admissible headroom (CwndAvailable && BudgetAvailable && !PacingBlocked).
+	for ti := 0; ti < nTiers; ti++ {
+		tier := tiersBuf[ti]
+		tc := collectTier(tier, false, false, ti > 0)
+		if len(tc) > 0 {
+			res := s.selectIntraTier(item, tc, now, recordReasons)
+			if res.Selected {
+				annotateReasons(&res, tier, "lower_priority_standby")
+				return res
+			}
+		}
+	}
+
+	// Pass 3 (Last resort): Primary tiers are hard-blocked and lower tiers exceed
+	// reorderLimit — still forward over any admissible path rather than stalling.
+	for ti := 0; ti < nTiers; ti++ {
+		tier := tiersBuf[ti]
+		tc := collectTier(tier, false, false, false)
+		if len(tc) > 0 {
+			res := s.selectIntraTier(item, tc, now, recordReasons)
+			if res.Selected {
+				annotateReasons(&res, tier, "lower_priority_standby")
+				return res
+			}
+		}
+	}
+
+	var res SelectionResult
+	annotateReasons(&res, primaryTier, "lower_priority_standby")
+	return res
+}
+
+func (s *PathSelector) selectWeighted(item PacketItem, candidates []PathCandidate, now time.Time, mode ScheduleMode, recordReasons bool) SelectionResult {
+	var res SelectionResult
+	if recordReasons {
+		res.ExcludedReasons = make(map[uint32]string, len(candidates))
+	}
+	if len(candidates) == 0 {
+		return res
+	}
+
+	hasPolicyMatch := false
+	hasSchedulableNative := false
+	for i := range candidates {
+		c := &candidates[i]
+		if !c.Schedulable || !pathAllowed(c.PathID, item.AllowedPaths) {
+			continue
+		}
+		hasPolicyMatch = true
+		if c.Carrier == protocol.CarrierNativeUDP || c.Carrier == protocol.CarrierNativeTCP {
+			hasSchedulableNative = true
+		}
+	}
+	if !hasPolicyMatch {
+		res.Unroutable = true
+		return res
+	}
+
+	// Collect admissible candidates into a zero-allocation stack buffer.
+	var admIdxBuf [32]int
+	admIdx := admIdxBuf[:0]
+	var fallbackIdx = -1
+	for i := range candidates {
+		c := &candidates[i]
+		if !c.Schedulable {
+			if recordReasons {
+				res.ExcludedReasons[c.PathID] = "path_not_schedulable"
+			}
+			continue
+		}
+		if !pathAllowed(c.PathID, item.AllowedPaths) {
+			if recordReasons {
+				res.ExcludedReasons[c.PathID] = "policy_path_excluded"
+			}
+			continue
+		}
+		if hasSchedulableNative && c.Carrier == protocol.CarrierTCPDegraded {
+			if recordReasons {
+				res.ExcludedReasons[c.PathID] = "degraded_carrier_isolated"
+			}
+			continue
+		}
+		if !c.CwndAvailable {
+			if recordReasons {
+				res.ExcludedReasons[c.PathID] = "cwnd_full"
+			}
+			continue
+		}
+		if !c.BudgetAvailable {
+			if recordReasons {
+				res.ExcludedReasons[c.PathID] = "budget_exhausted"
+			}
+			continue
+		}
+		if c.PacingBlocked {
+			if recordReasons {
+				res.ExcludedReasons[c.PathID] = "pacing_wait"
+			}
+			continue
+		}
+		if item.ExcludePathID != 0 && c.PathID == item.ExcludePathID {
+			if fallbackIdx < 0 {
+				fallbackIdx = i
+			}
+			continue
+		}
+		if len(admIdx) < len(admIdxBuf) {
+			admIdx = append(admIdx, i)
+		}
+	}
+	if len(admIdx) == 0 {
+		if fallbackIdx >= 0 {
+			admIdx = append(admIdx, fallbackIdx)
+		} else {
+			return res
+		}
+	}
+
+	wireBytes := len(item.Payload) + protocol.OuterOverhead + protocol.IPDataHeaderSize
+	if wireBytes < 64 {
+		wireBytes = 64
+	}
+
+	// Find minimum effective weight among admissible candidates for scale-invariant
+	// anti-catchup virtual-clock clamping.
+	minW := math.MaxFloat64
+	for _, idx := range admIdx {
+		w := effectiveCandidateWeight(candidates[idx], mode)
+		if w < minW {
+			minW = w
+		}
+	}
+	// Cap virtual-clock lag to ~9.6 KiB normalized by the smallest active weight
+	// (larger than MaxInnerIPPacket=9000B so even jumbo packets never falsely clamp,
+	// while paths returning from outage/stall smoothly resume without a catch-up burst).
+	maxLag := 9600.0 / math.Max(minW, 1.0)
+
+	s.wmu.Lock()
+	// Compute local virtual-clock ceiling across ONLY the currently admissible
+	// paths so separate priority tiers never disturb each other's 1:1/weighted clock.
+	localMaxV := 0.0
+	hasExisting := false
+	for _, idx := range admIdx {
+		pid := candidates[idx].PathID
+		for i := 0; i < s.nEntry; i++ {
+			if s.entries[i].pathID == pid {
+				if !hasExisting || s.entries[i].vbytes > localMaxV {
+					localMaxV = s.entries[i].vbytes
+					hasExisting = true
+				}
+				break
+			}
+		}
+	}
+
+	bestCandIdx := -1
+	bestSlot := -1
+	bestV := math.MaxFloat64
+	bestInFlight := math.MaxInt
+	var bestPathID uint32
+
+	for _, idx := range admIdx {
+		c := &candidates[idx]
+		slot := s.findOrInitSlotLocked(c.PathID, candidates, localMaxV)
+		v := s.entries[slot].vbytes
+		// Clamp paths returning from outage or cwnd stall up to localMaxV so they
+		// resume smooth proportional sharing without a catch-up burst.
+		if v < localMaxV-maxLag {
+			v = localMaxV
+			s.entries[slot].vbytes = v
+		}
+		better := false
+		if bestCandIdx < 0 || v < bestV-1e-9 {
+			better = true
+		} else if math.Abs(v-bestV) <= 1e-9 {
+			if c.InFlightBytes < bestInFlight || (c.InFlightBytes == bestInFlight && c.PathID < bestPathID) {
+				better = true
+			}
+		}
+		if better {
+			bestCandIdx = idx
+			bestSlot = slot
+			bestV = v
+			bestInFlight = c.InFlightBytes
+			bestPathID = c.PathID
+		}
+	}
+
+	winner := &candidates[bestCandIdx]
+	w := effectiveCandidateWeight(*winner, mode)
+	newV := s.entries[bestSlot].vbytes + float64(wireBytes)/w
+	s.entries[bestSlot].vbytes = newV
+	// Periodically rebase virtual clock to preserve float64 precision over long uptime.
+	if newV > 1e12 {
+		minAll := newV
+		for i := 0; i < s.nEntry; i++ {
+			if s.entries[i].vbytes < minAll {
+				minAll = s.entries[i].vbytes
+			}
+		}
+		for i := 0; i < s.nEntry; i++ {
+			s.entries[i].vbytes -= minAll
+		}
+	}
+	s.wmu.Unlock()
+
+	res.Selected = true
+	res.PathID = winner.PathID
+	res.EstimatedEAT = now.Add(winner.OneWayDelay)
+	return res
+}
+
+func effectiveCandidateWeight(c PathCandidate, mode ScheduleMode) float64 {
+	if mode == ScheduleModeEqual || c.Weight == 0 {
+		return 1.0
+	}
+	return float64(c.Weight)
+}
+
+func (s *PathSelector) findOrInitSlotLocked(pathID uint32, active []PathCandidate, initV float64) int {
+	for i := 0; i < s.nEntry; i++ {
+		if s.entries[i].pathID == pathID {
+			return i
+		}
+	}
+	if s.nEntry < len(s.entries) {
+		slot := s.nEntry
+		s.nEntry++
+		s.entries[slot] = vclockEntry{pathID: pathID, vbytes: initV}
+		return slot
+	}
+	// Evict a slot not present in the current candidate list (or slot 0 as last resort).
+	evict := 0
+	for i := 0; i < s.nEntry; i++ {
+		inActive := false
+		for j := range active {
+			if active[j].PathID == s.entries[i].pathID {
+				inActive = true
+				break
+			}
+		}
+		if !inActive {
+			evict = i
+			break
+		}
+	}
+	s.entries[evict] = vclockEntry{pathID: pathID, vbytes: initV}
+	return evict
 }
 
 func (s *PathSelector) selectImpl(item PacketItem, candidates []PathCandidate, now time.Time, recordReasons bool) SelectionResult {
@@ -616,7 +1232,7 @@ func (s *PathSelector) selectImpl(item PacketItem, candidates []PathCandidate, n
 	}
 
 	hasPolicyMatch := false
-	hasSchedulableNativeUDP := false
+	hasSchedulableNative := false
 	fastestDelay := time.Duration(math.MaxInt64)
 	var fastestPathID uint32
 
@@ -626,14 +1242,14 @@ func (s *PathSelector) selectImpl(item PacketItem, candidates []PathCandidate, n
 			continue
 		}
 		hasPolicyMatch = true
-		if c.Carrier == protocol.CarrierNativeUDP {
-			hasSchedulableNativeUDP = true
+		if c.Carrier == protocol.CarrierNativeUDP || c.Carrier == protocol.CarrierNativeTCP {
+			hasSchedulableNative = true
 		}
 		admissible := c.CwndAvailable && c.BudgetAvailable && !c.PacingBlocked && (item.ExcludePathID == 0 || c.PathID != item.ExcludePathID)
 		if !admissible {
 			continue
 		}
-		if hasSchedulableNativeUDP && c.Carrier == protocol.CarrierTCPDegraded {
+		if hasSchedulableNative && c.Carrier == protocol.CarrierTCPDegraded {
 			continue
 		}
 		if c.OneWayDelay < fastestDelay {
@@ -645,7 +1261,7 @@ func (s *PathSelector) selectImpl(item PacketItem, candidates []PathCandidate, n
 		res.Unroutable = true
 		return res
 	}
-	if hasSchedulableNativeUDP {
+	if hasSchedulableNative {
 		fastestDelay = time.Duration(math.MaxInt64)
 		fastestPathID = 0
 		for i := range candidates {
@@ -695,7 +1311,7 @@ func (s *PathSelector) selectImpl(item PacketItem, candidates []PathCandidate, n
 			}
 			continue
 		}
-		if hasSchedulableNativeUDP && c.Carrier == protocol.CarrierTCPDegraded {
+		if hasSchedulableNative && c.Carrier == protocol.CarrierTCPDegraded {
 			if recordReasons {
 				res.ExcludedReasons[c.PathID] = "degraded_carrier_isolated"
 			}
@@ -721,13 +1337,18 @@ func (s *PathSelector) selectImpl(item PacketItem, candidates []PathCandidate, n
 		}
 
 		rateBytesPS := math.Max(c.EffectiveRateBps/8.0, 64*1024)
-		txStart := c.NextSendAt
-		if txStart.Before(now) {
-			txStart = now
+		pacingWait := c.NextSendAt.Sub(now)
+		if pacingWait < 0 {
+			pacingWait = 0
 		}
 		serDelay := time.Duration(float64(wireBytes) / rateBytesPS * float64(time.Second))
+		// Account for bytes already in-flight on this path so single-flow bursts
+		// immediately spread proportionally across all healthy WANs (e.g. 50/50
+		// across dual 70M links or capacity-weighted across broadband + 5G).
+		inFlightDrain := time.Duration(float64(c.InFlightBytes+wireBytes) / rateBytesPS * float64(time.Second))
+		queueDelay := max(pacingWait+serDelay, inFlightDrain)
 		riskPenalty := computeRiskPenalty(*c, item)
-		eat := txStart.Add(serDelay + c.OneWayDelay + riskPenalty)
+		eat := now.Add(queueDelay + c.OneWayDelay + riskPenalty)
 
 		if !hasFallback || eat.Before(fallbackEAT) {
 			hasFallback = true

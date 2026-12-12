@@ -122,3 +122,29 @@ func TestDirectoryResolveByIPMACHostnameAndPrefix(t *testing.T) {
 		t.Fatalf("Swap did not update device tags/revision: %+v", rAfter)
 	}
 }
+
+func TestDirectoryExcludesWANAndMergesUnregisteredByMAC(t *testing.T) {
+	now := time.Unix(1796900000, 0)
+	dir := NewDirectory(CompileSnapshot("edge-home", 1, nil), nil)
+	dir.SetExcludedInterfaces([]string{"phy1-sta0", "nexora0"})
+
+	// WAN neighbor and link-local IPv6 must be ignored.
+	dir.ObserveNeighbor(ObservedPeer{IP: netip.MustParseAddr("10.23.180.1"), MAC: "f0:33:e5:b5:26:6e", Interface: "phy1-sta0", Source: "arp", UpdatedAt: now})
+	dir.ObserveNeighbor(ObservedPeer{IP: netip.MustParseAddr("fe80::1234"), MAC: "2e:5f:c6:22:c6:8a", Interface: "br-lan", Source: "neigh", UpdatedAt: now})
+
+	// Same LAN device observed with IPv4 DHCP + two privacy ULA IPv6 addresses.
+	dir.ObserveNeighbor(ObservedPeer{IP: netip.MustParseAddr("192.168.1.249"), MAC: "2e:5f:c6:22:c6:8a", Hostname: "oneplus-13s", Interface: "br-lan", Source: "dhcp", UpdatedAt: now})
+	dir.ObserveNeighbor(ObservedPeer{IP: netip.MustParseAddr("fd40::1"), MAC: "2e:5f:c6:22:c6:8a", Interface: "br-lan", Source: "neigh", UpdatedAt: now})
+	dir.ObserveNeighbor(ObservedPeer{IP: netip.MustParseAddr("fd40::2"), MAC: "2e:5f:c6:22:c6:8a", Interface: "br-lan", Source: "neigh", UpdatedAt: now})
+
+	st := dir.Status()
+	if len(st) != 1 {
+		t.Fatalf("expected exactly 1 merged LAN device, got %d: %+v", len(st), st)
+	}
+	if st[0].Name != "oneplus-13s" || st[0].ObservedMAC != "2e:5f:c6:22:c6:8a" {
+		t.Fatalf("unexpected merged device metadata: %+v", st[0])
+	}
+	if !slices.Equal(st[0].ObservedIPs, []string{"192.168.1.249", "fd40::1", "fd40::2"}) {
+		t.Fatalf("expected IPv4-first merged IPs, got %+v", st[0].ObservedIPs)
+	}
+}
